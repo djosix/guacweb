@@ -1,0 +1,80 @@
+# docker compose up
+#
+# Then either:
+#   1. visit http://localhost:8080/connect, fill the form (use the secret below)
+#   2. or mint a token from CLI:
+#      docker compose run --rm -T guacweb sign vnc \
+#          hostname=host.docker.internal port=5900 password=… --ttl=1h
+#      open "http://localhost:8080/?token=<token>"
+#
+# Optional test targets, enable individually with profiles:
+#   docker compose --profile ssh up
+#   docker compose --profile vnc up
+#   docker compose --profile rdp up
+#   - SSH:  hostname=sshd  port=2222  username=tester  password=tester
+#   - VNC:  hostname=vnc   port=5900  password=tester
+#   - RDP:  hostname=rdp   port=3389  username=abc     password=abc
+#          (also tick "Ignore TLS certificate" and set security=any)
+
+name: guacweb
+
+services:
+  guacd:
+    image: guacamole/guacd:1.5.5
+    # The official guacd image only ships linux/amd64. Pin it so Docker on
+    # Apple Silicon emulates instead of refusing.
+    platform: linux/amd64
+    restart: unless-stopped
+
+  guacweb:
+    build: .
+    image: djosix/guacweb:latest
+    restart: unless-stopped
+    depends_on:
+      - guacd
+    environment:
+      GUACWEB_GUACD: guacd:4822
+      GUACWEB_SECRET: ${GUACWEB_SECRET:-55688}
+      GUACWEB_LISTEN: ":8080"
+    ports:
+      - "8080:8080"
+
+  # ---- optional test targets ----
+
+  sshd:
+    profiles: [ssh]
+    image: lscr.io/linuxserver/openssh-server:latest
+    restart: unless-stopped
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      USER_NAME: tester
+      USER_PASSWORD: tester
+      PASSWORD_ACCESS: "true"
+    ports:
+      - "2222:2222"
+
+  vnc:
+    profiles: [vnc]
+    image: theasp/novnc:latest
+    restart: unless-stopped
+    environment:
+      DISPLAY_WIDTH: "1280"
+      DISPLAY_HEIGHT: "800"
+      RUN_XTERM: "yes"
+    ports:
+      - "5900:5900"
+
+  rdp:
+    profiles: [rdp]
+    image: lscr.io/linuxserver/rdesktop:ubuntu-mate
+    restart: unless-stopped
+    # The desktop X server needs a decent shared-memory segment to handle
+    # full-screen redraws without crashing.
+    shm_size: "1gb"
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: "Etc/UTC"
+    ports:
+      - "3389:3389"

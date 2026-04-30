@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>guacweb · connect</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; min-height: 100%; background: #111; color: #eee;
+               font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 560px; margin: 32px auto; padding: 0 16px 48px; }
+  h1 { font-size: 18px; margin: 0 0 6px; }
+  p.sub { color: #888; margin: 0 0 18px; font-size: 13px; }
+  fieldset { border: 1px solid #2a2a2a; border-radius: 6px; padding: 8px 16px 16px; margin: 0 0 14px; }
+  legend { padding: 0 6px; color: #aaa; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+  label { display: block; margin: 10px 0 4px; color: #bbb; font-size: 12px; }
+  input[type=text], input[type=number], input[type=password], select, textarea {
+    display: block; width: 100%;
+    background: #1a1a1a; color: #eee;
+    border: 1px solid #333; border-radius: 4px;
+    padding: 8px 10px; font: inherit;
+  }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: #4a78d8; }
+  textarea { resize: vertical; min-height: 70px; font: 12px/1.4 ui-monospace, SFMono-Regular, monospace; }
+  .row { display: flex; gap: 12px; }
+  .row > * { flex: 1; }
+  .check { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: #bbb; font-size: 13px; }
+  .check input { width: auto; }
+  button {
+    width: 100%; padding: 11px; margin-top: 4px;
+    background: #2563eb; color: #fff;
+    border: 0; border-radius: 4px;
+    font: 600 14px system-ui; cursor: pointer;
+  }
+  button:hover { background: #1d4ed8; }
+  button:disabled { opacity: .6; cursor: wait; }
+  .hint { color: #666; font-size: 11px; }
+  .hint code { color: #aaa; }
+  .err { background: #3b1f1f; color: #fbb; padding: 10px 12px; border-radius: 4px;
+         margin-top: 12px; display: none; white-space: pre-wrap; font-size: 13px; }
+  .err.show { display: block; }
+  .protocol-only { display: none; }
+  .protocol-only.show { display: block; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Open a Guacamole session</h1>
+  <p class="sub">Fill in the connection, then your secret. The secret never leaves the browser — it&rsquo;s hashed with a fresh nonce and only the proof is sent to the server.</p>
+  <form id="f" autocomplete="off">
+    <fieldset>
+      <legend>Connection</legend>
+      <div class="row">
+        <div>
+          <label>Protocol</label>
+          <select id="protocol">
+            <option value="rdp">RDP</option>
+            <option value="vnc">VNC</option>
+            <option value="ssh">SSH</option>
+            <option value="telnet">Telnet</option>
+            <option value="kubernetes">Kubernetes</option>
+          </select>
+        </div>
+        <div>
+          <label>Port</label>
+          <input type="number" id="port" value="3389" min="1" max="65535">
+        </div>
+      </div>
+
+      <label>Hostname</label>
+      <input type="text" id="hostname" required>
+
+      <label>Username</label>
+      <input type="text" id="username">
+
+      <label>Password</label>
+      <input type="password" id="password">
+
+      <div class="protocol-only" data-for="rdp">
+        <label>Domain</label>
+        <input type="text" id="domain">
+        <label>Security</label>
+        <select id="security">
+          <option value="">any</option>
+          <option value="rdp">rdp</option>
+          <option value="nla">nla</option>
+          <option value="tls">tls</option>
+          <option value="vmconnect">vmconnect</option>
+        </select>
+      </div>
+
+      <div class="protocol-only" data-for="kubernetes">
+        <label>Namespace</label>
+        <input type="text" id="namespace">
+        <label>Pod</label>
+        <input type="text" id="pod">
+        <label>Container</label>
+        <input type="text" id="container">
+      </div>
+
+      <div class="check">
+        <input type="checkbox" id="ignore-cert">
+        <label for="ignore-cert" style="margin:0">Ignore TLS certificate (sets <code>ignore-cert=true</code>)</label>
+      </div>
+
+      <label>Extra parameters <span class="hint">— one <code>key=value</code> per line; <code>#</code> comments allowed</span></label>
+      <textarea id="extras" placeholder="dpi=120
+enable-drive=true
+drive-path=/mnt/share"></textarea>
+    </fieldset>
+
+    <fieldset>
+      <legend>Authorization</legend>
+      <label>Page title <span class="hint">— optional, shown in the browser tab once connected</span></label>
+      <input type="text" id="title">
+      <div class="row">
+        <div>
+          <label>TTL (minutes)</label>
+          <input type="number" id="ttl" min="1" max="43200" value="60">
+        </div>
+        <div>
+          <label>Secret</label>
+          <input type="password" id="secret" required>
+        </div>
+      </div>
+    </fieldset>
+
+    <button id="go" type="submit">Connect &rarr;</button>
+    <div class="err" id="err"></div>
+  </form>
+</main>
+
+<script>
+(function () {
+  const defaultPorts = { rdp: 3389, vnc: 5900, ssh: 22, telnet: 23, kubernetes: 8443 };
+  const $ = (id) => document.getElementById(id);
+  const protocolEl = $('protocol');
+  const portEl = $('port');
+  const errEl = $('err');
+  const goBtn = $('go');
+
+  function applyProtocolGroups() {
+    const p = protocolEl.value;
+    document.querySelectorAll('.protocol-only').forEach(el => {
+      el.classList.toggle('show', el.dataset.for === p);
+    });
+  }
+  function onProtocolChange() {
+    applyProtocolGroups();
+    const def = defaultPorts[protocolEl.value];
+    if (def !== undefined) portEl.value = def;
+  }
+  protocolEl.addEventListener('change', onProtocolChange);
+
+  // Restore last-used form state from this tab's sessionStorage.
+  const STORAGE_KEY = 'guacweb:connect';
+  const formEls = () => document.querySelectorAll('#f input, #f select, #f textarea');
+  function snapshot() {
+    const out = {};
+    formEls().forEach(el => {
+      if (!el.id) return;
+      out[el.id] = (el.type === 'checkbox') ? el.checked : el.value;
+    });
+    return out;
+  }
+  function persist() {
+    try { sessionStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot())); } catch (_) {}
+  }
+  function restore() {
+    let data;
+    try { data = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || 'null'); } catch (_) {}
+    if (!data) return;
+    for (const id in data) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      if (el.type === 'checkbox') el.checked = !!data[id];
+      else el.value = data[id];
+    }
+  }
+  restore();
+  applyProtocolGroups(); // toggle visibility without clobbering restored port
+  formEls().forEach(el => {
+    el.addEventListener('input', persist);
+    el.addEventListener('change', persist);
+  });
+
+  function showError(msg) { errEl.textContent = msg; errEl.classList.add('show'); }
+  function clearError()   { errEl.textContent = '';  errEl.classList.remove('show'); }
+
+  function buildParameters() {
+    const params = {};
+    const fields = ['hostname', 'port', 'username', 'password',
+                    'domain', 'security', 'namespace', 'pod', 'container'];
+    for (const k of fields) {
+      const el = $(k);
+      if (!el) continue;
+      const v = (el.value || '').trim();
+      if (v) params[k] = v;
+    }
+    if ($('ignore-cert').checked) params['ignore-cert'] = 'true';
+    const extras = $('extras').value || '';
+    extras.split(/\r?\n/).forEach(line => {
+      const t = line.trim();
+      if (!t || t.startsWith('#')) return;
+      const i = line.indexOf('=');
+      if (i < 0) return;
+      params[line.slice(0, i).trim()] = line.slice(i + 1);
+    });
+    return params;
+  }
+
+  // Pure-JS SHA-256 / HMAC-SHA256, used as a fallback when crypto.subtle
+  // is unavailable (non-secure contexts: plain HTTP on a non-localhost host).
+  // Output is a Uint8Array of 32 bytes.
+  const sha256Bytes = (function () {
+    const K = new Uint32Array([
+      0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+      0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+      0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+      0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+      0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+      0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+      0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+      0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2,
+    ]);
+    const ROR = (x, n) => ((x >>> n) | (x << (32 - n))) >>> 0;
+    return function (bytes) {
+      const len = bytes.length;
+      const bitLen = len * 8;
+      const padLen = ((len + 9 + 63) >> 6) << 6;
+      const m = new Uint8Array(padLen);
+      m.set(bytes);
+      m[len] = 0x80;
+      const dv = new DataView(m.buffer);
+      dv.setUint32(padLen - 8, Math.floor(bitLen / 0x100000000));
+      dv.setUint32(padLen - 4, bitLen >>> 0);
+
+      const H = new Uint32Array([
+        0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+        0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19,
+      ]);
+      const w = new Uint32Array(64);
+      for (let i = 0; i < padLen; i += 64) {
+        for (let t = 0; t < 16; t++) w[t] = dv.getUint32(i + t * 4);
+        for (let t = 16; t < 64; t++) {
+          const s0 = ROR(w[t-15], 7) ^ ROR(w[t-15], 18) ^ (w[t-15] >>> 3);
+          const s1 = ROR(w[t-2], 17) ^ ROR(w[t-2], 19) ^ (w[t-2] >>> 10);
+          w[t] = (w[t-16] + s0 + w[t-7] + s1) >>> 0;
+        }
+        let a = H[0], b = H[1], c = H[2], d = H[3];
+        let e = H[4], f = H[5], g = H[6], h = H[7];
+        for (let t = 0; t < 64; t++) {
+          const S1 = ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25);
+          const ch = (e & f) ^ (~e & g);
+          const t1 = (h + S1 + ch + K[t] + w[t]) >>> 0;
+          const S0 = ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22);
+          const mj = (a & b) ^ (a & c) ^ (b & c);
+          const t2 = (S0 + mj) >>> 0;
+          h = g; g = f; f = e;
+          e = (d + t1) >>> 0;
+          d = c; c = b; b = a;
+          a = (t1 + t2) >>> 0;
+        }
+        H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0;
+        H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
+        H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0;
+        H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+      }
+      const out = new Uint8Array(32);
+      const odv = new DataView(out.buffer);
+      for (let i = 0; i < 8; i++) odv.setUint32(i * 4, H[i]);
+      return out;
+    };
+  })();
+
+  function hmacSha256BytesJS(keyBytes, msgBytes) {
+    if (keyBytes.length > 64) keyBytes = sha256Bytes(keyBytes);
+    const k = new Uint8Array(64);
+    k.set(keyBytes);
+    const ipad = new Uint8Array(64 + msgBytes.length);
+    const opad = new Uint8Array(64 + 32);
+    for (let i = 0; i < 64; i++) {
+      ipad[i] = k[i] ^ 0x36;
+      opad[i] = k[i] ^ 0x5c;
+    }
+    ipad.set(msgBytes, 64);
+    const inner = sha256Bytes(ipad);
+    opad.set(inner, 64);
+    return sha256Bytes(opad);
+  }
+
+  function bytesToHex(bytes) {
+    let s = '';
+    for (let i = 0; i < bytes.length; i++) s += bytes[i].toString(16).padStart(2, '0');
+    return s;
+  }
+
+  async function hmacSha256Hex(secret, message) {
+    const enc = new TextEncoder();
+    const keyBytes = enc.encode(secret);
+    const msgBytes = enc.encode(message);
+    if (window.crypto && window.crypto.subtle) {
+      try {
+        const key = await crypto.subtle.importKey(
+          'raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
+        );
+        const sig = await crypto.subtle.sign('HMAC', key, msgBytes);
+        return bytesToHex(new Uint8Array(sig));
+      } catch (_) { /* fall through to JS impl */ }
+    }
+    return bytesToHex(hmacSha256BytesJS(keyBytes, msgBytes));
+  }
+
+  function randomNonce() {
+    const b = new Uint8Array(16);
+    crypto.getRandomValues(b);
+    return [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+  }
+
+  $('f').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    clearError();
+    goBtn.disabled = true;
+    goBtn.textContent = 'Signing…';
+    try {
+      const protocol = protocolEl.value;
+      const parameters = buildParameters();
+      if (!parameters.hostname) throw new Error('hostname is required');
+      const ttlMin = Math.max(1, parseInt($('ttl').value, 10) || 60);
+      const secret = $('secret').value;
+      if (!secret) throw new Error('secret is required');
+      const title = ($('title').value || '').trim();
+
+      const payload = { protocol, parameters, ttl_seconds: ttlMin * 60 };
+      if (title) payload.title = title;
+      const ts = Math.floor(Date.now() / 1000);
+      const nonce = randomNonce();
+      const payloadJson = JSON.stringify(payload);
+      const proof = await hmacSha256Hex(secret, nonce + ':' + ts + ':' + payloadJson);
+
+      const res = await fetch('/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ts, nonce, payload: payloadJson, hmac: proof }),
+      });
+      if (!res.ok) {
+        const body = (await res.text()).trim();
+        throw new Error('server ' + res.status + ': ' + body);
+      }
+      const { token } = await res.json();
+      if (!token) throw new Error('no token in response');
+      window.location.replace('/?token=' + encodeURIComponent(token));
+    } catch (err) {
+      showError(err.message || String(err));
+    } finally {
+      goBtn.disabled = false;
+      goBtn.textContent = 'Connect →';
+    }
+  });
+})();
+</script>
+</body>
+</html>

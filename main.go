@@ -1,0 +1,577 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"embed"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf16"
+
+	"github.com/gorilla/websocket"
+)
+
+//go:embed static
+var staticFS embed.FS
+
+type TokenPayload struct {
+	Protocol   string            `json:"protocol"`
+	Parameters map[string]string `json:"parameters"`
+	Title      string            `json:"title,omitempty"`
+	Exp        int64             `json:"exp,omitempty"`
+}
+
+// Guacamole protocol status codes (subset). See guacamole/protocol.h upstream.
+const (
+	guacStatusServerError       = 0x0200
+	guacStatusUpstreamTimeout   = 0x0202
+	guacStatusUpstreamError     = 0x0203
+	guacStatusUpstreamNotFound  = 0x0207
+	guacStatusUpstreamUnavail   = 0x0208
+)
+
+func decodeBase64URL(s string) ([]byte, error) {
+	if b, err := base64.RawURLEncoding.DecodeString(s); err == nil {
+		return b, nil
+	}
+	return base64.URLEncoding.DecodeString(s)
+}
+
+func verifyToken(tok string, secret []byte) (*TokenPayload, error) {
+	raw, err := decodeBase64URL(tok)
+	if err != nil {
+		return nil, fmt.Errorf("base64: %w", err)
+	}
+	if len(raw) <= sha256.Size {
+		return nil, errors.New("token too short")
+	}
+	payload := raw[:len(raw)-sha256.Size]
+	sig := raw[len(raw)-sha256.Size:]
+	mac := hmac.New(sha256.New, secret)
+	mac.Write(payload)
+	if !hmac.Equal(mac.Sum(nil), sig) {
+		return nil, errors.New("bad signature")
+	}
+	var p TokenPayload
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return nil, fmt.Errorf("payload: %w", err)
+	}
+	if p.Exp != 0 && time.Now().Unix() > p.Exp {
+		return nil, errors.New("token expired")
+	}
+	if p.Protocol == "" {
+		return nil, errors.New("missing protocol")
+	}
+	return &p, nil
+}
+
+func signToken(p TokenPayload, secret []byte) string {
+	payload, _ := json.Marshal(p)
+	mac := hmac.New(sha256.New, secret)
+	mac.Write(payload)
+	out := append(payload, mac.Sum(nil)...)
+	return base64.RawURLEncoding.EncodeToString(out)
+}
+
+// Guacamole protocol length is the number of UTF-16 code units in the value.
+func instLen(s string) int {
+	return len(utf16.Encode([]rune(s)))
+}
+
+func encodeInstruction(parts ...string) []byte {
+	var b strings.Builder
+	for i, p := range parts {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.Itoa(instLen(p)))
+		b.WriteByte('.')
+		b.WriteString(p)
+	}
+	b.WriteByte(';')
+	return []byte(b.String())
+}
+
+func readInstruction(r *bufio.Reader) ([]string, error) {
+	var parts []string
+	for {
+		var lenBuf strings.Builder
+		for {
+			b, err := r.ReadByte()
+			if err != nil {
+				return nil, err
+			}
+			if b == '.' {
+				break
+			}
+			lenBuf.WriteByte(b)
+		}
+		n, err := strconv.Atoi(lenBuf.String())
+		if err != nil {
+			return nil, fmt.Errorf("bad length %q: %w", lenBuf.String(), err)
+		}
+		var sb strings.Builder
+		units := 0
+		for units < n {
+			rn, _, err := r.ReadRune()
+			if err != nil {
+				return nil, err
+			}
+			sb.WriteRune(rn)
+			if rn > 0xFFFF {
+				units += 2
+			} else {
+				units++
+			}
+		}
+		parts = append(parts, sb.String())
+		sep, err := r.ReadByte()
+		if err != nil {
+			return nil, err
+		}
+		if sep == ';' {
+			return parts, nil
+		}
+		if sep != ',' {
+			return nil, fmt.Errorf("expected , or ;, got %q", sep)
+		}
+	}
+}
+
+type clientInfo struct {
+	Width    string
+	Height   string
+	DPI      string
+	Audio    []string
+	Video    []string
+	Image    []string
+	Timezone string
+}
+
+func handshake(rw *bufio.ReadWriter, p *TokenPayload, ci clientInfo) error {
+	write := func(parts ...string) error {
+		_, err := rw.Write(encodeInstruction(parts...))
+		return err
+	}
+	if err := write("select", p.Protocol); err != nil {
+		return err
+	}
+	if err := rw.Flush(); err != nil {
+		return err
+	}
+	args, err := readInstruction(rw.Reader)
+	if err != nil {
+		return fmt.Errorf("read args: %w", err)
+	}
+	if len(args) < 2 || args[0] != "args" {
+		return fmt.Errorf("unexpected response from guacd: %v", args)
+	}
+	// `connect` must mirror every value in the args response, including the
+	// protocol version at args[1]. The reference Java client treats the version
+	// string as a regular arg slot and supplies an empty value for it; matching
+	// that convention is what guacd validates as "expected number of arguments".
+	paramNames := args[1:]
+
+	width, height, dpi := ci.Width, ci.Height, ci.DPI
+	if width == "" {
+		width = "1024"
+	}
+	if height == "" {
+		height = "768"
+	}
+	if dpi == "" {
+		dpi = "96"
+	}
+
+	if err := write("size", width, height, dpi); err != nil {
+		return err
+	}
+	if err := write(append([]string{"audio"}, ci.Audio...)...); err != nil {
+		return err
+	}
+	if err := write(append([]string{"video"}, ci.Video...)...); err != nil {
+		return err
+	}
+	if err := write(append([]string{"image"}, ci.Image...)...); err != nil {
+		return err
+	}
+	if ci.Timezone != "" {
+		if err := write("timezone", ci.Timezone); err != nil {
+			return err
+		}
+	}
+
+	connect := append([]string{"connect"}, make([]string, len(paramNames))...)
+	for i, name := range paramNames {
+		connect[i+1] = p.Parameters[name]
+	}
+	if err := write(connect...); err != nil {
+		return err
+	}
+	return rw.Flush()
+}
+
+var upgrader = websocket.Upgrader{
+	Subprotocols:    []string{"guacamole"},
+	ReadBufferSize:  64 * 1024,
+	WriteBufferSize: 64 * 1024,
+	CheckOrigin:     func(r *http.Request) bool { return true },
+}
+
+func tunnelHandler(secret []byte, guacdAddr string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		tok := q.Get("token")
+		if tok == "" {
+			http.Error(w, "missing token", http.StatusUnauthorized)
+			return
+		}
+		payload, err := verifyToken(tok, secret)
+		if err != nil {
+			http.Error(w, "invalid token: "+err.Error(), http.StatusUnauthorized)
+			return
+		}
+		ci := clientInfo{
+			Width:    q.Get("width"),
+			Height:   q.Get("height"),
+			DPI:      q.Get("dpi"),
+			Audio:    q["audio"],
+			Video:    q["video"],
+			Image:    q["image"],
+			Timezone: q.Get("timezone"),
+		}
+
+		// Upgrade WebSocket BEFORE talking to guacd so that any backend failure
+		// surfaces to the browser as a Guacamole "error" instruction (which
+		// guac.onerror can render with a code + message). HTTP 502 from a
+		// failed upgrade collapses into a generic WebSocket close on the
+		// browser side and is invisible to the user.
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+
+		var wmu sync.Mutex
+		writeText := func(b []byte) error {
+			wmu.Lock()
+			defer wmu.Unlock()
+			return ws.WriteMessage(websocket.TextMessage, b)
+		}
+		sendGuacError := func(msg string, code int) {
+			_ = writeText(encodeInstruction("error", msg, strconv.Itoa(code)))
+		}
+
+		guacd, err := net.DialTimeout("tcp", guacdAddr, 10*time.Second)
+		if err != nil {
+			log.Printf("guacd dial (%s): %v", guacdAddr, err)
+			sendGuacError("Cannot reach guacd at "+guacdAddr+": "+err.Error(),
+				guacStatusUpstreamNotFound)
+			return
+		}
+		defer guacd.Close()
+
+		grw := bufio.NewReadWriter(bufio.NewReaderSize(guacd, 64*1024), bufio.NewWriterSize(guacd, 64*1024))
+		if err := handshake(grw, payload, ci); err != nil {
+			log.Printf("handshake failed (%s): %v", payload.Protocol, err)
+			sendGuacError("guacd handshake failed: "+err.Error(),
+				guacStatusUpstreamError)
+			return
+		}
+
+		done := make(chan struct{})
+		var once sync.Once
+		closeAll := func() {
+			once.Do(func() {
+				close(done)
+				ws.Close()
+				guacd.Close()
+			})
+		}
+
+		// guacd -> ws: read one instruction, then opportunistically pull every
+		// instruction that's already sitting in the bufio.Reader and pack them
+		// into a single WebSocket text frame. Mirrors wwt/guac's batching to
+		// keep frame overhead down without adding latency.
+		go func() {
+			defer closeAll()
+			const maxBatch = 32 * 1024
+			buf := bytes.NewBuffer(make([]byte, 0, maxBatch))
+			for {
+				inst, err := readInstruction(grw.Reader)
+				if err != nil {
+					return
+				}
+				buf.Write(encodeInstruction(inst...))
+				for grw.Reader.Buffered() > 0 && buf.Len() < maxBatch {
+					inst, err := readInstruction(grw.Reader)
+					if err != nil {
+						_ = writeText(buf.Bytes())
+						return
+					}
+					buf.Write(encodeInstruction(inst...))
+				}
+				if err := writeText(buf.Bytes()); err != nil {
+					return
+				}
+				buf.Reset()
+			}
+		}()
+
+		// ws -> guacd: forward each text frame's payload directly
+		go func() {
+			defer closeAll()
+			for {
+				_, data, err := ws.ReadMessage()
+				if err != nil {
+					return
+				}
+				if _, err := guacd.Write(data); err != nil {
+					return
+				}
+			}
+		}()
+
+		<-done
+		log.Printf("tunnel closed (%s)", payload.Protocol)
+	}
+}
+
+// binaryModtime returns the mtime of the running executable, or process start
+// time as a fallback. embed.FS strips file modtimes, so we use this single
+// build-stamp for all embedded assets — every new build invalidates browser
+// caches; an unchanged build serves 304 Not Modified.
+func binaryModtime() time.Time {
+	exe, err := os.Executable()
+	if err == nil {
+		if st, err := os.Stat(exe); err == nil {
+			return st.ModTime().UTC().Truncate(time.Second)
+		}
+	}
+	return time.Now().UTC().Truncate(time.Second)
+}
+
+// connectHandler serves the manual connect form on GET, and on POST verifies
+// a client-side HMAC proof of the secret and mints a connection token. The
+// secret is never sent: the browser computes
+//
+//	hmac = HMAC-SHA256(secret, nonce + ":" + ts + ":" + payload_json)
+//
+// and the server recomputes it for comparison. ts is checked for freshness.
+func connectHandler(fsys fs.FS, modtime time.Time, secret []byte) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead:
+			f, err := fsys.Open("connect.html")
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			defer f.Close()
+			rs, ok := f.(io.ReadSeeker)
+			if !ok {
+				http.Error(w, "not seekable", http.StatusInternalServerError)
+				return
+			}
+			http.ServeContent(w, r, "connect.html", modtime, rs)
+		case http.MethodPost:
+			handleConnectSign(w, r, secret)
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	})
+}
+
+func handleConnectSign(w http.ResponseWriter, r *http.Request, secret []byte) {
+	var req struct {
+		Ts      int64  `json:"ts"`
+		Nonce   string `json:"nonce"`
+		Payload string `json:"payload"` // raw JSON string of payload object
+		HMAC    string `json:"hmac"`    // hex-encoded HMAC-SHA256
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		http.Error(w, "bad json: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if req.Nonce == "" || len(req.Nonce) > 128 {
+		http.Error(w, "bad nonce", http.StatusBadRequest)
+		return
+	}
+	now := time.Now().Unix()
+	if req.Ts < now-30 || req.Ts > now+30 {
+		http.Error(w, "stale timestamp", http.StatusUnauthorized)
+		return
+	}
+	msg := req.Nonce + ":" + strconv.FormatInt(req.Ts, 10) + ":" + req.Payload
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(msg))
+	want := mac.Sum(nil)
+	got, err := hex.DecodeString(req.HMAC)
+	if err != nil || !hmac.Equal(want, got) {
+		http.Error(w, "bad proof", http.StatusUnauthorized)
+		return
+	}
+	var p struct {
+		Protocol   string            `json:"protocol"`
+		Parameters map[string]string `json:"parameters"`
+		Title      string            `json:"title"`
+		TTLSeconds int64             `json:"ttl_seconds"`
+	}
+	if err := json.Unmarshal([]byte(req.Payload), &p); err != nil {
+		http.Error(w, "bad payload: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if p.Protocol == "" {
+		http.Error(w, "missing protocol", http.StatusBadRequest)
+		return
+	}
+	ttl := p.TTLSeconds
+	if ttl <= 0 {
+		ttl = 3600
+	}
+	if ttl > 30*86400 {
+		ttl = 30 * 86400
+	}
+	tp := TokenPayload{
+		Protocol:   p.Protocol,
+		Parameters: p.Parameters,
+		Title:      p.Title,
+		Exp:        time.Now().Unix() + ttl,
+	}
+	tok := signToken(tp, secret)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"token": tok})
+}
+
+func staticHandler(fsys fs.FS, modtime time.Time) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if name == "" {
+			name = "index.html"
+		}
+		f, err := fsys.Open(name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil || st.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+		rs, ok := f.(io.ReadSeeker)
+		if !ok {
+			http.Error(w, "not seekable", http.StatusInternalServerError)
+			return
+		}
+		http.ServeContent(w, r, name, modtime, rs)
+	})
+}
+
+func runServe() {
+	guacdAddr := os.Getenv("GUACWEB_GUACD")
+	if guacdAddr == "" {
+		guacdAddr = "127.0.0.1:4822"
+	}
+	secret := os.Getenv("GUACWEB_SECRET")
+	if secret == "" {
+		log.Fatal("GUACWEB_SECRET is required")
+	}
+	listen := os.Getenv("GUACWEB_LISTEN")
+	if listen == "" {
+		listen = ":8080"
+	}
+
+	sub, err := fs.Sub(staticFS, "static")
+	if err != nil {
+		log.Fatal(err)
+	}
+	modtime := binaryModtime()
+
+	mux := http.NewServeMux()
+	mux.Handle("/websocket-tunnel", tunnelHandler([]byte(secret), guacdAddr))
+	mux.Handle("/connect", connectHandler(sub, modtime, []byte(secret)))
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("ok"))
+	})
+	mux.Handle("/", staticHandler(sub, modtime))
+
+	log.Printf("guacweb listening on %s, guacd=%s", listen, guacdAddr)
+	if err := http.ListenAndServe(listen, mux); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func runSign(args []string) {
+	secret := os.Getenv("GUACWEB_SECRET")
+	if secret == "" {
+		log.Fatal("GUACWEB_SECRET is required")
+	}
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: guacweb sign <protocol> [key=value ...] [--ttl=24h]")
+		os.Exit(2)
+	}
+	var ttl time.Duration
+	var protocol, title string
+	params := map[string]string{}
+	for _, a := range args {
+		switch {
+		case strings.HasPrefix(a, "--ttl="):
+			d, err := time.ParseDuration(strings.TrimPrefix(a, "--ttl="))
+			if err != nil {
+				log.Fatalf("bad --ttl: %v", err)
+			}
+			ttl = d
+		case strings.HasPrefix(a, "--title="):
+			title = strings.TrimPrefix(a, "--title=")
+		case protocol == "":
+			protocol = a
+		default:
+			i := strings.Index(a, "=")
+			if i < 0 {
+				log.Fatalf("expected key=value, got %q", a)
+			}
+			params[a[:i]] = a[i+1:]
+		}
+	}
+	p := TokenPayload{Protocol: protocol, Parameters: params, Title: title}
+	if ttl > 0 {
+		p.Exp = time.Now().Add(ttl).Unix()
+	}
+	fmt.Println(signToken(p, []byte(secret)))
+}
+
+func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "sign":
+			runSign(os.Args[2:])
+			return
+		case "serve":
+			runServe()
+			return
+		}
+	}
+	runServe()
+}

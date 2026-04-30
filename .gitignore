@@ -1,0 +1,15 @@
+# Built binary
+/guacweb
+
+# Go test/coverage artifacts
+*.test
+*.out
+coverage.txt
+
+# OS
+.DS_Store
+
+# Editors
+.idea/
+.vscode/
+*.swp

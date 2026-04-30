@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>guacweb</title>
+<style>
+  /* Layout cribbed from apache/guacamole-client display.css: a table-cell
+     centred inline-block, with font-size: 0 on the wrapper to suppress the
+     stray text baseline that would otherwise leave a ~4px gap around the
+     canvas and clip its edges after display.scale() rounding. Flexbox here
+     produces sub-pixel rounding artefacts that bite SSH terminal edges. */
+  html, body { margin: 0; padding: 0; height: 100%; background: #000;
+               color: #ddd; font-family: system-ui, sans-serif; }
+  .main { position: fixed; inset: 0; overflow: hidden; font-size: 0; }
+  .displayOuter { position: absolute; inset: 0; display: table; width: 100%; height: 100%; }
+  .displayMiddle { display: table-cell; vertical-align: middle; text-align: center; }
+  .display { display: inline-block; }
+  .display * { position: relative; }
+  #status { position: fixed; left: 50%; top: 50%;
+            transform: translate(-50%, -50%);
+            padding: 10px 16px; background: rgba(0,0,0,.75);
+            border-radius: 6px; font-size: 13px; text-align: center;
+            pointer-events: none; transition: opacity .25s; z-index: 10;
+            max-width: 80vw; }
+  #status.hidden { opacity: 0; }
+  #status.error { background: #5a1a1a; color: #fbb; padding: 14px 18px;
+                  font-size: 14px; pointer-events: auto; max-width: 90vw;
+                  white-space: pre-wrap; }
+  #status a { color: #cdf; text-decoration: underline; pointer-events: auto;
+              cursor: pointer; margin-left: 8px; }
+</style>
+<script src="vendor/guacamole-common-js/guacamole-common.min.js"></script>
+</head>
+<body>
+<div class="main" id="main">
+  <div class="displayOuter">
+    <div class="displayMiddle">
+      <div class="display" id="display"></div>
+    </div>
+  </div>
+</div>
+<div id="status">connecting…</div>
+<script>
+(function () {
+  const params = new URLSearchParams(location.search);
+  const token = params.get('token') || '';
+  const statusEl = document.getElementById('status');
+  const displayEl = document.getElementById('display');
+
+  function setStatus(html, hide) {
+    statusEl.innerHTML = html;
+    statusEl.classList.toggle('hidden', !!hide);
+  }
+  function escapeHTML(s) {
+    return String(s).replace(/[&<>"']/g, c =>
+      ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  const RECONNECT_LINK = ' <a href="#" onclick="location.reload();return false">↻ Reconnect</a>';
+
+  if (!token) {
+    document.body.innerHTML =
+      '<div style="padding:32px;color:#ccc;font:14px system-ui">' +
+      '<p>Missing <code>?token=</code>.</p>' +
+      '<p><a href="/connect" style="color:#7af">Open the connect form &rarr;</a></p>' +
+      '</div>';
+    return;
+  }
+
+  const mainEl = document.getElementById('main');
+  const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const tunnel = new Guacamole.WebSocketTunnel(wsProto + '//' + location.host + '/websocket-tunnel');
+  const guac = new Guacamole.Client(tunnel);
+
+  const display = guac.getDisplay();
+  displayEl.appendChild(display.getElement());
+
+  // Decode the token's JSON payload (base64url(JSON || HMAC32)). The HMAC
+  // verification happens server-side; here we just want optional UI metadata.
+  function decodeTokenPayload(tok) {
+    try {
+      let s = tok.replace(/-/g, '+').replace(/_/g, '/');
+      s += '='.repeat((4 - s.length % 4) % 4);
+      const bin = atob(s);
+      if (bin.length <= 32) return null;
+      const bytes = new Uint8Array(bin.length - 32);
+      for (let i = 0; i < bytes.length; i++) bytes[i] = bin.charCodeAt(i);
+      return JSON.parse(new TextDecoder().decode(bytes));
+    } catch (e) { return null; }
+  }
+  const tokenPayload = decodeTokenPayload(token);
+
+  // Map Guacamole.Status codes to short names so error popups read like
+  // "upstream not found: Cannot reach guacd at host:port" rather than just a
+  // bare hex code.
+  const STATUS_NAMES = {
+    0x0000: 'success', 0x0100: 'unsupported', 0x0200: 'server error',
+    0x0201: 'server busy', 0x0202: 'upstream timeout',
+    0x0203: 'upstream error', 0x0204: 'resource not found',
+    0x0205: 'resource conflict', 0x0206: 'resource closed',
+    0x0207: 'upstream not found', 0x0208: 'upstream unavailable',
+    0x0209: 'session conflict', 0x020a: 'session timeout',
+    0x020b: 'session closed', 0x0300: 'bad request',
+    0x0301: 'unauthorized', 0x0303: 'forbidden',
+    0x0308: 'client timeout', 0x030d: 'overrun',
+    0x030f: 'bad type', 0x031d: 'too many connections',
+  };
+  function describeStatus(s) {
+    const code = (s && s.code !== undefined) ? s.code : -1;
+    const msg  = (s && s.message) ? s.message : '';
+    const name = STATUS_NAMES[code] || ('code 0x' + code.toString(16));
+    return msg ? (name + ': ' + msg) : name;
+  }
+
+  let hadError = false;
+  function showError(prefix, status) {
+    hadError = true;
+    statusEl.classList.add('error');
+    statusEl.classList.remove('hidden');
+    statusEl.innerHTML = escapeHTML(prefix + ' — ' + describeStatus(status)) + RECONNECT_LINK;
+  }
+
+  guac.onerror   = (s) => showError('Connection failed', s);
+  tunnel.onerror = (s) => showError('Tunnel error',      s);
+
+  guac.onstatechange = (state) => {
+    // 0=IDLE 1=CONNECTING 2=WAITING 3=CONNECTED 4=DISCONNECTING 5=DISCONNECTED
+    if (state === 3) {
+      hadError = false;
+      statusEl.classList.remove('error');
+      setStatus('connected', true);
+      // Apply optional page title from the token payload.
+      if (tokenPayload && typeof tokenPayload.title === 'string' && tokenPayload.title) {
+        document.title = tokenPayload.title;
+      }
+    } else if (state === 5) {
+      if (!hadError) {
+        statusEl.classList.remove('error');
+        setStatus('Disconnected.' + RECONNECT_LINK, false);
+      }
+    } else if (state === 1 || state === 2) {
+      if (!hadError) setStatus('Connecting…', false);
+    }
+  };
+
+  // Keyboard
+  const keyboard = new Guacamole.Keyboard(document);
+  keyboard.onkeydown = (k) => { guac.sendKeyEvent(1, k); return false; };
+  keyboard.onkeyup   = (k) => { guac.sendKeyEvent(0, k); return false; };
+
+  // Mouse
+  const mouse = new Guacamole.Mouse(display.getElement());
+  const sendMouse = (state) => {
+    displayEl.focus();
+    const scale = display.getScale() || 1;
+    const adjusted = new Guacamole.Mouse.State(
+      state.x / scale, state.y / scale,
+      state.left, state.middle, state.right, state.up, state.down
+    );
+    guac.sendMouseState(adjusted);
+  };
+  mouse.onmousedown = mouse.onmouseup = mouse.onmousemove = sendMouse;
+
+  // Touch
+  const touch = new Guacamole.Mouse.Touchscreen(display.getElement());
+  touch.onmousedown = touch.onmouseup = touch.onmousemove = sendMouse;
+
+  // Disable browser context menu so right-click goes to remote
+  display.getElement().addEventListener('contextmenu', (e) => e.preventDefault());
+
+  // Clipboard remote -> browser
+  guac.onclipboard = (stream, mimetype) => {
+    if (!mimetype.startsWith('text/')) {
+      stream.sendAck('unsupported', Guacamole.Status.Code.UNSUPPORTED);
+      return;
+    }
+    const reader = new Guacamole.StringReader(stream);
+    let buf = '';
+    reader.ontext = (t) => { buf += t; };
+    reader.onend = () => {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(buf).catch(() => {});
+      }
+    };
+  };
+
+  // Clipboard browser -> remote
+  async function pushClipboard() {
+    if (!navigator.clipboard || !navigator.clipboard.readText) return;
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text) return;
+      const stream = guac.createClipboardStream('text/plain');
+      const writer = new Guacamole.StringWriter(stream);
+      writer.sendText(text);
+      writer.sendEnd();
+    } catch (e) { /* permission denied or unfocused */ }
+  }
+  window.addEventListener('focus', pushClipboard);
+  document.addEventListener('copy',  () => setTimeout(pushClipboard, 50));
+  document.addEventListener('cut',   () => setTimeout(pushClipboard, 50));
+
+  // Auto-fit on remote display resize. Sizing is read from mainEl (the outer
+  // viewport) using offsetWidth/offsetHeight, matching guacClient.js.
+  function fit() {
+    const rw = display.getWidth(), rh = display.getHeight();
+    if (!rw || !rh) return;
+    const scale = Math.min(mainEl.offsetWidth / rw, mainEl.offsetHeight / rh);
+    display.scale(scale);
+  }
+  display.onresize = fit;
+
+  // Match guacamole-client (ManagedClient.js getConnectString): remote pixel
+  // dimensions are CSS-pixel size × devicePixelRatio, and dpi is 96 × DPR.
+  function optimalDims() {
+    const pr = window.devicePixelRatio || 1;
+    return {
+      w:   Math.floor(mainEl.offsetWidth  * pr),
+      h:   Math.floor(mainEl.offsetHeight * pr),
+      dpi: Math.floor(96 * pr),
+    };
+  }
+
+  // Tell remote to resize when our window resizes — but only when the value
+  // actually changed (mirrors mainElementResized in guacClient.js, avoiding
+  // redundant sendSize round-trips that would otherwise re-flow the terminal).
+  let resizeTimer;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      const d = optimalDims();
+      if (display.getWidth() !== d.w || display.getHeight() !== d.h) {
+        try { guac.sendSize(d.w, d.h); } catch (e) {}
+      }
+      fit();
+    }, 200);
+  });
+
+  // Build initial connect string
+  const d0 = optimalDims();
+  const q = new URLSearchParams();
+  q.set('token',  token);
+  q.set('width',  String(d0.w));
+  q.set('height', String(d0.h));
+  q.set('dpi',    String(d0.dpi));
+  q.append('audio', 'audio/L16');
+  q.append('audio', 'audio/L8');
+  q.append('image', 'image/png');
+  q.append('image', 'image/jpeg');
+  q.append('image', 'image/webp');
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz) q.set('timezone', tz);
+  } catch (e) {}
+
+  guac.connect(q.toString());
+
+  window.addEventListener('beforeunload', () => guac.disconnect());
+
+  // Hand keyboard focus to the display
+  displayEl.tabIndex = 0;
+  displayEl.focus();
+})();
+</script>
+</body>
+</html>
