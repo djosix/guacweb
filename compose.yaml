@@ -33,6 +33,7 @@ services:
     depends_on:
       - guacd
     environment:
+      GUACWEB_TLS: '1'
       GUACWEB_GUACD: guacd:4822
       GUACWEB_SECRET: ${GUACWEB_SECRET:-55688}
       GUACWEB_LISTEN: ":8080"

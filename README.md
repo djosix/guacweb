@@ -76,7 +76,11 @@ There is no database, no user store, no session store. The token *is* the sessio
 | --- | --- | --- |
 | `GUACWEB_GUACD` | `127.0.0.1:4822` | `host:port` of `guacd`. |
 | `GUACWEB_SECRET` | *(required)* | HMAC-SHA256 secret. Must match the signer. |
-| `GUACWEB_LISTEN` | `:8080` | HTTP listen address. |
+| `GUACWEB_LISTEN` | `:8080` | HTTP/HTTPS listen address. |
+| `GUACWEB_TLS` | `0` | Set to `1` to serve HTTPS. Required for browser clipboard access on non-localhost origins. |
+| `GUACWEB_TLS_CERT` | *(optional)* | Path to PEM cert file. If empty, a self-signed cert is generated under `GUACWEB_TLS_DIR`. |
+| `GUACWEB_TLS_KEY` | *(optional)* | Path to PEM key file. If empty, a self-signed key is generated under `GUACWEB_TLS_DIR`. |
+| `GUACWEB_TLS_DIR` | `/tmp/guacweb-tls` | Directory for the auto-generated self-signed cert/key. Reused across restarts if still valid. |
 
 ## Token format
 

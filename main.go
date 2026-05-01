@@ -3,21 +3,29 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"embed"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -502,6 +510,21 @@ func runServe() {
 	if listen == "" {
 		listen = ":8080"
 	}
+	tlsOn := envBool("GUACWEB_TLS")
+	tlsCert := os.Getenv("GUACWEB_TLS_CERT")
+	tlsKey := os.Getenv("GUACWEB_TLS_KEY")
+	if tlsOn && (tlsCert == "" || tlsKey == "") {
+		dir := os.Getenv("GUACWEB_TLS_DIR")
+		if dir == "" {
+			dir = "/tmp/guacweb-tls"
+		}
+		c, k, err := ensureSelfSignedCert(dir)
+		if err != nil {
+			log.Fatalf("self-signed cert: %v", err)
+		}
+		tlsCert, tlsKey = c, k
+		log.Printf("using self-signed cert at %s (browser will warn)", filepath.Dir(c))
+	}
 
 	sub, err := fs.Sub(staticFS, "static")
 	if err != nil {
@@ -517,10 +540,86 @@ func runServe() {
 	})
 	mux.Handle("/", staticHandler(sub, modtime))
 
+	if tlsOn {
+		log.Printf("guacweb listening on %s (https), guacd=%s", listen, guacdAddr)
+		if err := http.ListenAndServeTLS(listen, tlsCert, tlsKey, mux); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	log.Printf("guacweb listening on %s, guacd=%s", listen, guacdAddr)
 	if err := http.ListenAndServe(listen, mux); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// ensureSelfSignedCert reuses cert.pem / key.pem in dir if both exist and the
+// cert is still valid; otherwise generates a fresh ECDSA P-256 self-signed
+// pair valid for one year. Returns the cert and key paths.
+func ensureSelfSignedCert(dir string) (string, string, error) {
+	certPath := filepath.Join(dir, "cert.pem")
+	keyPath := filepath.Join(dir, "key.pem")
+	if certBytes, err := os.ReadFile(certPath); err == nil {
+		if _, err := os.Stat(keyPath); err == nil {
+			block, _ := pem.Decode(certBytes)
+			if block != nil {
+				if c, err := x509.ParseCertificate(block.Bytes); err == nil &&
+					time.Now().Before(c.NotAfter) {
+					return certPath, keyPath, nil
+				}
+			}
+		}
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", "", err
+	}
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return "", "", err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return "", "", err
+	}
+	tmpl := x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: "guacweb self-signed"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		DNSNames:              []string{"localhost"},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
+	}
+	if h, err := os.Hostname(); err == nil && h != "" {
+		tmpl.DNSNames = append(tmpl.DNSNames, h)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		return "", "", err
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		return "", "", err
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+	if err := os.WriteFile(certPath, certPEM, 0600); err != nil {
+		return "", "", err
+	}
+	if err := os.WriteFile(keyPath, keyPEM, 0600); err != nil {
+		return "", "", err
+	}
+	return certPath, keyPath, nil
+}
+
+func envBool(name string) bool {
+	switch strings.ToLower(os.Getenv(name)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
 }
 
 func runSign(args []string) {
