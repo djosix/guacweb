@@ -449,18 +449,19 @@ func handleConnectSign(w http.ResponseWriter, r *http.Request, secret []byte) {
 		http.Error(w, "missing protocol", http.StatusBadRequest)
 		return
 	}
-	ttl := p.TTLSeconds
-	if ttl <= 0 {
-		ttl = 3600
-	}
-	if ttl > 30*86400 {
-		ttl = 30 * 86400
+	if p.TTLSeconds < 0 {
+		http.Error(w, "bad ttl_seconds", http.StatusBadRequest)
+		return
 	}
 	tp := TokenPayload{
 		Protocol:   p.Protocol,
 		Parameters: p.Parameters,
 		Title:      p.Title,
-		Exp:        time.Now().Unix() + ttl,
+	}
+	// ttl_seconds == 0 (or omitted) mints a token without exp, i.e. one that
+	// never expires — the same as `guacweb sign` without --ttl.
+	if p.TTLSeconds > 0 {
+		tp.Exp = time.Now().Unix() + p.TTLSeconds
 	}
 	tok := signToken(tp, secret)
 	w.Header().Set("Content-Type", "application/json")

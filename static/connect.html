@@ -115,8 +115,8 @@ drive-path=/mnt/share"></textarea>
       <input type="text" id="title">
       <div class="row">
         <div>
-          <label>TTL (minutes)</label>
-          <input type="number" id="ttl" min="1" max="43200" value="60">
+          <label>TTL (minutes) <span class="hint">— 0 = never expires</span></label>
+          <input type="number" id="ttl" min="0" step="1" value="0" required>
         </div>
         <div>
           <label>Secret</label>
@@ -326,7 +326,10 @@ drive-path=/mnt/share"></textarea>
       const protocol = protocolEl.value;
       const parameters = buildParameters();
       if (!parameters.hostname) throw new Error('hostname is required');
-      const ttlMin = Math.max(1, parseInt($('ttl').value, 10) || 60);
+      const ttlMin = Number($('ttl').value);
+      if (!Number.isInteger(ttlMin) || ttlMin < 0) {
+        throw new Error('TTL must be 0 (never expires) or a whole number of minutes');
+      }
       const secret = $('secret').value;
       if (!secret) throw new Error('secret is required');
       const title = ($('title').value || '').trim();

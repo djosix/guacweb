@@ -239,6 +239,8 @@ POST /connect  { ts, nonce, payload, hmac: proof }
 
 The server recomputes the HMAC, checks `ts` is within ±30s, mints a token and returns it. The browser then `location.replace`s to `/?token=…`.
 
+`ttl_seconds` in the payload sets the token lifetime. `0` (the form&rsquo;s default) mints a token with no `exp`, i.e. one that never expires &mdash; the same as `guacweb sign` without `--ttl`. Set a positive number of minutes in the form to make the token expire.
+
 Note: `/connect` requires a secure context for `crypto.subtle` — use HTTPS in production, or `http://localhost` for local testing. Anyone with the secret can connect to anywhere `guacd` can reach, so put `guacweb` on a trusted network or behind a reverse proxy with additional auth if you don&rsquo;t want to expose `/connect` publicly.
 
 
