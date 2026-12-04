@@ -253,21 +253,26 @@ Note: `/connect` requires a secure context for `crypto.subtle` — use HTTPS in 
 Both ways send a one-time login proof, never the secret:
 
 ```
-proof = ts "." nonce "." hex( HMAC-SHA256(secret, "guacweb-admin-login:" + ts + ":" + nonce) )
+proof = exp "." nonce "." hex( HMAC-SHA256(secret, "guacweb-admin-login:" + exp + ":" + nonce) )
 ```
 
-`ts` is Unix seconds and `nonce` is 8 to 64 characters from `[A-Za-z0-9_-]`. The server accepts a proof once, and only while `ts` is within 10 seconds of its clock.
+- `exp` is the Unix second the proof expires, chosen by whoever mints it. `0` means it never expires.
+- `nonce` is 8 to 64 characters from `[A-Za-z0-9_-]`.
+- The server accepts a proof once, up to and including second `exp`.
+- Used proofs are remembered in memory until they expire. A restart forgets them, so an unexpired proof works once more after a restart. A never-expiring proof is a standing credential until `GUACWEB_SECRET` changes.
 
-- **Form**: type the secret on `/admin`. The page signs a proof in the browser, as `/connect` does, against the server's clock.
+There are two ways to use a proof:
+
+- **Form**: type the secret on `/admin`. The page signs a proof in the browser, as `/connect` does, expiring 30 seconds from now on the server's clock.
 - **Link**: open `/admin?login=<proof>`. The page takes the proof out of the address bar, then redeems it, so the tab can stay open and reload freely. Link previews and crawlers don't run the page's script, so they can't spend the proof.
 
 A good proof gets a session cookie (`HttpOnly`, `SameSite=Strict`, `Path=/admin`, `Secure` over HTTPS) valid for 7 days. Every new login issues a fresh cookie, so signing in again pushes expiry out another 7 days. Sessions are signed with a key derived from the secret: changing `GUACWEB_SECRET` signs every admin out.
 
-Mint a link with the bundled CLI:
+Mint a link with the bundled CLI. `--ttl` defaults to `10s`; `--ttl=0` never expires:
 
 ```bash
-GUACWEB_SECRET=… guacweb admin-login --url=https://guacweb.example.com
-# → https://guacweb.example.com/admin?login=1796400000.3f9c….a41b…
+GUACWEB_SECRET=… guacweb admin-login --ttl=10s --url=https://guacweb.example.com
+# → https://guacweb.example.com/admin?login=1796400010.3f9c….a41b…
 ```
 
 Without `--url` it prints just the proof. From another website, mint it right before redirecting:
@@ -275,22 +280,22 @@ Without `--url` it prints just the proof. From another website, mint it right be
 ```js
 import crypto from "node:crypto";
 
-function adminLoginURL(base, secret) {
-  const ts = Math.floor(Date.now() / 1000);
+function adminLoginURL(base, secret, ttlSeconds = 10) {
+  const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
   const nonce = crypto.randomBytes(16).toString("hex");
   const mac = crypto.createHmac("sha256", secret)
-    .update(`guacweb-admin-login:${ts}:${nonce}`).digest("hex");
-  return `${base}/admin?login=${ts}.${nonce}.${mac}`;
+    .update(`guacweb-admin-login:${exp}:${nonce}`).digest("hex");
+  return `${base}/admin?login=${exp}.${nonce}.${mac}`;
 }
 ```
 
 ```python
 import hashlib, hmac, secrets, time
 
-def admin_login_url(base: str, secret: bytes) -> str:
-    ts, nonce = int(time.time()), secrets.token_hex(16)
-    mac = hmac.new(secret, f"guacweb-admin-login:{ts}:{nonce}".encode(), hashlib.sha256).hexdigest()
-    return f"{base}/admin?login={ts}.{nonce}.{mac}"
+def admin_login_url(base: str, secret: bytes, ttl_seconds: int = 10) -> str:
+    exp, nonce = int(time.time()) + ttl_seconds, secrets.token_hex(16)
+    mac = hmac.new(secret, f"guacweb-admin-login:{exp}:{nonce}".encode(), hashlib.sha256).hexdigest()
+    return f"{base}/admin?login={exp}.{nonce}.{mac}"
 ```
 
 ### How watching works

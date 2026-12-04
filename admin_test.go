@@ -175,7 +175,10 @@ func TestAdminLoginProof(t *testing.T) {
 	a := newAdminAuth(secret)
 	a.now = func() time.Time { return now }
 
-	good := mintAdminLogin(secret, now)
+	good := mintAdminLogin(secret, now.Add(10*time.Second))
+	if !strings.HasPrefix(good, "1800000010.") {
+		t.Fatalf("proof %q does not start with its exp", good)
+	}
 	if err := a.redeemLogin(good); err != nil {
 		t.Fatalf("fresh proof: %v", err)
 	}
@@ -187,41 +190,54 @@ func TestAdminLoginProof(t *testing.T) {
 		t.Fatalf("upper-case replay: %v, want %v", err, errLoginUsed)
 	}
 
-	// ±10s around the server clock.
+	// The minter picks exp; the proof works through that second.
 	for _, c := range []struct {
-		skew time.Duration
+		exp  time.Time
 		want error
 	}{
-		{-10 * time.Second, nil},
-		{10 * time.Second, nil},
-		{-11 * time.Second, errLoginExpired},
-		{11 * time.Second, errLoginExpired},
+		{now, nil},
+		{now.Add(30 * 24 * time.Hour), nil},
+		{now.Add(-time.Second), errLoginExpired},
+		{now.Add(-time.Hour), errLoginExpired},
 	} {
-		if err := a.redeemLogin(mintAdminLogin(secret, now.Add(c.skew))); err != c.want {
-			t.Fatalf("skew %v: %v, want %v", c.skew, err, c.want)
+		if err := a.redeemLogin(mintAdminLogin(secret, c.exp)); err != c.want {
+			t.Fatalf("exp %v: %v, want %v", c.exp.Sub(now), err, c.want)
 		}
+	}
+
+	// exp 0 never expires, and still works only once.
+	forever := mintAdminLogin(secret, time.Time{})
+	if !strings.HasPrefix(forever, "0.") {
+		t.Fatalf("never-expiring proof %q does not start with 0", forever)
+	}
+	now = now.Add(100 * 365 * 24 * time.Hour)
+	if err := a.redeemLogin(forever); err != nil {
+		t.Fatalf("never-expiring proof: %v", err)
+	}
+	if err := a.redeemLogin(forever); err != errLoginUsed {
+		t.Fatalf("never-expiring replay: %v, want %v", err, errLoginUsed)
 	}
 
 	if err := a.redeemLogin(mintAdminLogin([]byte("other"), now)); err != errLoginSignature {
 		t.Fatalf("other secret: %v", err)
 	}
-	ts, nonce, sig := strings.Split(good, ".")[0], strings.Split(good, ".")[1], strings.Split(good, ".")[2]
+	parts := strings.Split(good, ".")
+	exp, nonce, sig := parts[0], parts[1], parts[2]
 	for _, bad := range []string{
-		"", "a.b.c", ts + "." + nonce, ts + ".short." + sig, ts + "." + nonce + ".zz",
-		"+" + ts + "." + nonce + "." + sig, ts + "." + nonce + "." + sig + ".x",
+		"", "a.b.c", exp + "." + nonce, exp + ".short." + sig, exp + "." + nonce + ".zz",
+		"+" + exp + "." + nonce + "." + sig, "-1." + nonce + "." + sig, exp + "." + nonce + "." + sig + ".x",
 	} {
 		if err := a.redeemLogin(bad); err != errLoginMalformed {
 			t.Fatalf("%q: %v, want malformed", bad, err)
 		}
 	}
 
-	// Used proofs are forgotten once they could no longer be accepted anyway.
-	now = now.Add(time.Minute)
+	// Used proofs are forgotten once expired; never-expiring ones are kept.
 	if err := a.redeemLogin(mintAdminLogin(secret, now)); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.used) != 1 {
-		t.Fatalf("used set holds %d proofs, want 1", len(a.used))
+	if len(a.used) != 2 {
+		t.Fatalf("used set holds %d proofs, want 2 (never-expiring + current)", len(a.used))
 	}
 }
 
@@ -290,7 +306,7 @@ func TestAdminLoginHTTP(t *testing.T) {
 		t.Fatalf("GET /admin: %v %v", res, err)
 	}
 
-	proof := mintAdminLogin(secret, time.Now())
+	proof := mintAdminLogin(secret, time.Now().Add(10*time.Second))
 	res, body := adminLogin(t, srv, proof)
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("login = %d %v", res.StatusCode, body)
@@ -317,7 +333,7 @@ func TestAdminLoginHTTP(t *testing.T) {
 	}{
 		{proof, http.StatusUnauthorized, "already used"},
 		{mintAdminLogin(secret, time.Now().Add(-time.Minute)), http.StatusUnauthorized, "expired"},
-		{mintAdminLogin([]byte("wrong"), time.Now()), http.StatusUnauthorized, "bad signature"},
+		{mintAdminLogin([]byte("wrong"), time.Now().Add(time.Minute)), http.StatusUnauthorized, "bad signature"},
 		{"nope", http.StatusBadRequest, "malformed"},
 	} {
 		res, body := adminLogin(t, srv, c.proof)
@@ -367,7 +383,7 @@ func TestAdminLoginHTTP(t *testing.T) {
 	}
 
 	// Behind a TLS-terminating proxy the cookie is Secure.
-	b, _ := json.Marshal(map[string]string{"login": mintAdminLogin(secret, time.Now())})
+	b, _ := json.Marshal(map[string]string{"login": mintAdminLogin(secret, time.Now().Add(10*time.Second))})
 	req, _ = http.NewRequest("POST", srv.URL+"/admin/login", bytes.NewReader(b))
 	req.Header.Set("X-Forwarded-Proto", "https")
 	res, err = http.DefaultClient.Do(req)
@@ -402,7 +418,7 @@ func TestAdminWatchSession(t *testing.T) {
 		t.Fatalf("owner ready = %v", got)
 	}
 
-	res, _ := adminLogin(t, srv, mintAdminLogin(secret, time.Now()))
+	res, _ := adminLogin(t, srv, mintAdminLogin(secret, time.Now().Add(10*time.Second)))
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("login = %d", res.StatusCode)
 	}

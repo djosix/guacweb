@@ -31,10 +31,7 @@ const (
 	// adminSessionTTL is how long an admin stays signed in. Every login
 	// issues a fresh session, so signing in again pushes expiry out.
 	adminSessionTTL = 7 * 24 * time.Hour
-	// adminLoginWindow is how far a login proof's timestamp may be from the
-	// server clock, either way.
-	adminLoginWindow = 10 * time.Second
-	adminCookie      = "guacweb_admin"
+	adminCookie     = "guacweb_admin"
 )
 
 // liveSession is one open owner tunnel, as listed to admins.
@@ -134,22 +131,28 @@ func (r *sessionRegistry) watch(id string) (guacdID string, closed <-chan struct
 	return s.guacdID, s.closed, release, true
 }
 
-// Admin login proofs are "<ts>.<nonce>.<hex hmac>" with
+// Admin login proofs are "<exp>.<nonce>.<hex hmac>" with
 //
-//	hmac = HMAC-SHA256(GUACWEB_SECRET, "guacweb-admin-login:" + ts + ":" + nonce)
+//	hmac = HMAC-SHA256(GUACWEB_SECRET, "guacweb-admin-login:" + exp + ":" + nonce)
 //
 // so only someone who knows the secret can make one, and the secret itself
-// is never sent. A proof is accepted once, within adminLoginWindow of ts.
-func adminLoginMAC(secret []byte, ts int64, nonce string) []byte {
+// is never sent. exp (Unix seconds) is chosen by whoever mints the proof; 0
+// means it never expires. A proof signs in once: through second exp, or at
+// any time if exp is 0.
+func adminLoginMAC(secret []byte, exp int64, nonce string) []byte {
 	mac := hmac.New(sha256.New, secret)
-	mac.Write([]byte("guacweb-admin-login:" + strconv.FormatInt(ts, 10) + ":" + nonce))
+	mac.Write([]byte("guacweb-admin-login:" + strconv.FormatInt(exp, 10) + ":" + nonce))
 	return mac.Sum(nil)
 }
 
-func mintAdminLogin(secret []byte, now time.Time) string {
-	ts := now.Unix()
+// mintAdminLogin makes a proof valid through exp; a zero exp never expires.
+func mintAdminLogin(secret []byte, exp time.Time) string {
+	var e int64
+	if !exp.IsZero() {
+		e = exp.Unix()
+	}
 	nonce := randomID()
-	return strconv.FormatInt(ts, 10) + "." + nonce + "." + hex.EncodeToString(adminLoginMAC(secret, ts, nonce))
+	return strconv.FormatInt(e, 10) + "." + nonce + "." + hex.EncodeToString(adminLoginMAC(secret, e, nonce))
 }
 
 var (
@@ -171,22 +174,25 @@ func validNonce(s string) bool {
 	return true
 }
 
-// adminAuth verifies login proofs and issues stateless session cookies
-// signed with a key derived from the secret, so changing GUACWEB_SECRET
-// signs every admin out.
+// adminAuth verifies login proofs and issues stateless session cookies,
+// signed with a key derived from the secret. Changing GUACWEB_SECRET
+// invalidates every proof and signs every admin out.
 type adminAuth struct {
 	secret []byte
 	key    []byte
 	now    func() time.Time
 
+	// used holds every redeemed proof that has not expired yet, keyed by
+	// its MAC, with its exp (0 = kept for good). It lives in memory only:
+	// after a restart, an unexpired proof works once more.
 	mu   sync.Mutex
-	used map[string]time.Time // accepted proofs → when they may be forgotten
+	used map[string]int64
 }
 
 func newAdminAuth(secret []byte) *adminAuth {
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte("guacweb-admin-session-v1"))
-	return &adminAuth{secret: secret, key: mac.Sum(nil), now: time.Now, used: map[string]time.Time{}}
+	return &adminAuth{secret: secret, key: mac.Sum(nil), now: time.Now, used: map[string]int64{}}
 }
 
 func (a *adminAuth) redeemLogin(proof string) error {
@@ -194,7 +200,7 @@ func (a *adminAuth) redeemLogin(proof string) error {
 	if len(parts) != 3 || parts[0] == "" || strings.Trim(parts[0], "0123456789") != "" || !validNonce(parts[1]) {
 		return errLoginMalformed
 	}
-	ts, err := strconv.ParseInt(parts[0], 10, 64)
+	exp, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil {
 		return errLoginMalformed
 	}
@@ -202,19 +208,18 @@ func (a *adminAuth) redeemLogin(proof string) error {
 	if err != nil {
 		return errLoginMalformed
 	}
-	if !hmac.Equal(sig, adminLoginMAC(a.secret, ts, parts[1])) {
+	if !hmac.Equal(sig, adminLoginMAC(a.secret, exp, parts[1])) {
 		return errLoginSignature
 	}
-	now := a.now()
-	issued := time.Unix(ts, 0)
-	if d := now.Sub(issued); d > adminLoginWindow || d < -adminLoginWindow {
+	now := a.now().Unix()
+	if exp != 0 && now > exp {
 		return errLoginExpired
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for k, until := range a.used {
-		if now.After(until) {
-			delete(a.used, k)
+	for k, e := range a.used {
+		if e != 0 && now > e {
+			delete(a.used, k) // expired: no longer redeemable anyway
 		}
 	}
 	// Key on the decoded MAC so "AB" and "ab" are the same proof.
@@ -222,7 +227,7 @@ func (a *adminAuth) redeemLogin(proof string) error {
 	if _, dup := a.used[k]; dup {
 		return errLoginUsed
 	}
-	a.used[k] = issued.Add(adminLoginWindow + time.Second)
+	a.used[k] = exp
 	return nil
 }
 
@@ -396,16 +401,28 @@ func runAdminLogin(args []string) {
 		log.Fatal("GUACWEB_SECRET is required")
 	}
 	base := ""
+	ttl := 10 * time.Second
 	for _, a := range args {
 		switch {
 		case strings.HasPrefix(a, "--url="):
 			base = strings.TrimRight(strings.TrimPrefix(a, "--url="), "/")
+		case strings.HasPrefix(a, "--ttl="):
+			d, err := time.ParseDuration(strings.TrimPrefix(a, "--ttl="))
+			if err != nil || d < 0 {
+				log.Fatalf("bad --ttl: want a duration such as 10s or 1h, or 0 for never")
+			}
+			ttl = d
 		default:
-			fmt.Fprintln(os.Stderr, "usage: guacweb admin-login [--url=https://guacweb.example.com]")
+			fmt.Fprintln(os.Stderr, "usage: guacweb admin-login [--ttl=10s|0] [--url=https://guacweb.example.com]")
 			os.Exit(2)
 		}
 	}
-	proof := mintAdminLogin([]byte(secret), time.Now())
+	// --ttl=0 mints a proof that never expires.
+	var exp time.Time
+	if ttl > 0 {
+		exp = time.Now().Add(ttl)
+	}
+	proof := mintAdminLogin([]byte(secret), exp)
 	if base == "" {
 		fmt.Println(proof)
 		return

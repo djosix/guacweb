@@ -160,13 +160,15 @@
     $('dash').hidden = false;
   }
 
-  // A login proof: "<ts>.<nonce>.<hmac>". Only someone who knows the secret
-  // can make one; the server accepts it once, within 10s of ts.
+  // A login proof: "<exp>.<nonce>.<hmac>". Only someone who knows the secret
+  // can make one; the server accepts it once, until exp. The form redeems it
+  // right away, so a short exp on the server's clock is enough.
+  const FORM_PROOF_TTL = 30;
   async function signLogin(secret) {
-    const ts = Math.floor(Date.now() / 1000 + clockOffset);
+    const exp = Math.floor(Date.now() / 1000 + clockOffset) + FORM_PROOF_TTL;
     const nonce = guacwebCrypto.randomHex(16);
-    const mac = await guacwebCrypto.hmacSha256Hex(secret, 'guacweb-admin-login:' + ts + ':' + nonce);
-    return ts + '.' + nonce + '.' + mac;
+    const mac = await guacwebCrypto.hmacSha256Hex(secret, 'guacweb-admin-login:' + exp + ':' + nonce);
+    return exp + '.' + nonce + '.' + mac;
   }
 
   // Trades a proof for the session cookie. Returns null, or why it failed.
