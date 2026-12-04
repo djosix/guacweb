@@ -1,0 +1,521 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>guacweb · admin</title>
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; padding: 0; min-height: 100%; background: #111; color: #eee;
+               font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  button {
+    padding: 8px 14px; background: #2563eb; color: #fff;
+    border: 0; border-radius: 4px; font: 600 13px system-ui; cursor: pointer;
+  }
+  button:hover { background: #1d4ed8; }
+  button:disabled { opacity: .6; cursor: wait; }
+  button.ghost { background: transparent; color: #bbb; border: 1px solid #333; font-weight: 500; }
+  button.ghost:hover { background: #1a1a1a; color: #eee; }
+  .err { background: #3b1f1f; color: #fbb; padding: 10px 12px; border-radius: 4px;
+         margin-top: 12px; white-space: pre-wrap; font-size: 13px; }
+
+  /* ---- login ---- */
+  #login { max-width: 360px; margin: 18vh auto 0; padding: 0 16px; }
+  #login h1 { font-size: 18px; margin: 0 0 6px; }
+  #login p { color: #888; margin: 0 0 18px; font-size: 13px; }
+  #login label { display: block; margin: 0 0 4px; color: #bbb; font-size: 12px; }
+  #login input {
+    display: block; width: 100%; margin-bottom: 12px;
+    background: #1a1a1a; color: #eee; border: 1px solid #333; border-radius: 4px;
+    padding: 8px 10px; font: inherit;
+  }
+  #login input:focus { outline: none; border-color: #4a78d8; }
+  #login button { width: 100%; padding: 11px; font-size: 14px; }
+
+  /* ---- dashboard ---- */
+  header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 14px;
+           padding: 10px 16px; background: #111; border-bottom: 1px solid #222; }
+  header h1 { font-size: 15px; margin: 0; }
+  #count, #until { color: #888; font-size: 13px; }
+  #conn { color: #fbb; font-size: 12px; }
+  .spacer { flex: 1; }
+  #empty { color: #666; text-align: center; padding: 18vh 16px; }
+  #grid { display: grid; gap: 14px; padding: 16px;
+          grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); }
+
+  .tile { background: #181818; border: 1px solid #262626; border-radius: 6px; overflow: hidden;
+          cursor: zoom-in; }
+  .tile:hover { border-color: #3a3a3a; }
+  .screen { position: relative; aspect-ratio: 16 / 10; background: #000; overflow: hidden; }
+  .info { padding: 8px 10px 9px; min-width: 0; }
+  .name { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+  .name strong { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis;
+                 white-space: nowrap; }
+  .proto { flex: none; color: #9bb4ef; background: #1b2540; border-radius: 3px; padding: 0 5px;
+           font: 600 10px/16px ui-monospace, SFMono-Regular, monospace; text-transform: uppercase; }
+  .meta { color: #888; font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis;
+          white-space: nowrap; }
+  .tile-status { position: absolute; inset: 0; display: flex; align-items: center;
+                 justify-content: center; padding: 12px; text-align: center;
+                 color: #999; font-size: 12px; background: rgba(0,0,0,.6); pointer-events: none; }
+  .tile-status.error { color: #fbb; }
+
+  /* Display layout cribbed from index.html (and apache/guacamole-client):
+     a table-cell centred inline-block with font-size: 0, which avoids the
+     sub-pixel gaps flexbox leaves around the canvas. */
+  .center { position: absolute; inset: 0; display: table; width: 100%; height: 100%; }
+  .middle { display: table-cell; vertical-align: middle; text-align: center; font-size: 0; }
+  .display { display: inline-block; }
+  .display * { position: relative; }
+
+  /* ---- focused session ---- */
+  #focus { position: fixed; inset: 0; z-index: 20; background: #000; display: flex;
+           flex-direction: column; }
+  #focus .bar { display: flex; align-items: center; gap: 12px; padding: 8px 14px;
+                background: #111; border-bottom: 1px solid #222; min-width: 0; }
+  #focus .bar .name { flex: 1; }
+  #focus .bar .meta { margin: 0; flex: none; }
+  #focus-stage { position: relative; flex: 1; overflow: hidden; }
+</style>
+<script src="vendor/guacamole-common-js/guacamole-common.min.js"></script>
+<script src="hmac.js"></script>
+</head>
+<body>
+
+<section id="login" hidden>
+  <h1>guacweb admin</h1>
+  <p>Sign in with the guacweb secret. It is hashed in the browser and only a one-time proof is sent.</p>
+  <form id="login-form" autocomplete="off">
+    <label for="secret">Secret</label>
+    <input type="password" id="secret" required>
+    <button id="login-btn" type="submit">Sign in</button>
+    <div class="err" id="login-err" hidden></div>
+  </form>
+</section>
+
+<section id="dash" hidden>
+  <header>
+    <h1>guacweb admin</h1>
+    <span id="count"></span>
+    <span id="conn"></span>
+    <span class="spacer"></span>
+    <span id="until"></span>
+    <button class="ghost" id="logout">Sign out</button>
+  </header>
+  <div id="empty" hidden>No open sessions.</div>
+  <div id="grid"></div>
+</section>
+
+<div id="focus" hidden>
+  <div class="bar">
+    <div class="name"><span class="proto" id="focus-proto"></span><strong id="focus-name"></strong></div>
+    <div class="meta" id="focus-meta"></div>
+    <button class="ghost" id="focus-close">Close (Esc)</button>
+  </div>
+  <div id="focus-stage"></div>
+</div>
+
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const POLL_MS = 3000;
+  const RETRY_MS = 5000;
+  const wsBase = (location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host;
+
+  let csrf = '';             // from /admin/sessions, required to open viewers
+  let clockOffset = 0;       // server clock minus ours, in seconds
+  let signedIn = false;
+  let loginNotice = '';      // shown if we end up on the login form
+  let pollTimer = null;
+  let polling = false;
+  const tiles = new Map();   // session id -> tile
+  let focused = null;        // tile shown in #focus
+
+  // ---------------------------------------------------------------- login
+
+  function noteServerTime(body) {
+    if (body && typeof body.now === 'number') clockOffset = body.now - Date.now() / 1000;
+  }
+
+  function showLogin(msg) {
+    signedIn = false;
+    stopPolling();
+    closeFocus();
+    for (const t of tiles.values()) destroyTile(t);
+    tiles.clear();
+    csrf = '';
+    $('dash').hidden = true;
+    $('login').hidden = false;
+    $('login-err').hidden = !msg;
+    $('login-err').textContent = msg || '';
+    $('secret').value = '';
+    $('secret').focus();
+  }
+
+  function showDash() {
+    signedIn = true;
+    $('login').hidden = true;
+    $('dash').hidden = false;
+  }
+
+  // A login proof: "<ts>.<nonce>.<hmac>". Only someone who knows the secret
+  // can make one; the server accepts it once, within 10s of ts.
+  async function signLogin(secret) {
+    const ts = Math.floor(Date.now() / 1000 + clockOffset);
+    const nonce = guacwebCrypto.randomHex(16);
+    const mac = await guacwebCrypto.hmacSha256Hex(secret, 'guacweb-admin-login:' + ts + ':' + nonce);
+    return ts + '.' + nonce + '.' + mac;
+  }
+
+  // Trades a proof for the session cookie. Returns null, or why it failed.
+  async function redeem(proof) {
+    const res = await fetch('/admin/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ login: proof }),
+    });
+    if (res.ok) return null;
+    let body = {};
+    try { body = await res.json(); } catch (_) {}
+    noteServerTime(body);
+    return body.error || ('server ' + res.status);
+  }
+
+  $('login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('login-btn');
+    btn.disabled = true;
+    $('login-err').hidden = true;
+    try {
+      const secret = $('secret').value;
+      let err = await redeem(await signLogin(secret));
+      // Our clock is off: the failed reply carried the server's, so retry.
+      if (err === 'expired') err = await redeem(await signLogin(secret));
+      if (err) throw new Error(err === 'bad signature' ? 'Wrong secret.' : 'Sign-in failed: ' + err);
+      $('secret').value = '';
+      startPolling();
+    } catch (err) {
+      $('login-err').textContent = err.message || String(err);
+      $('login-err').hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('logout').addEventListener('click', async () => {
+    try { await fetch('/admin/logout', { method: 'POST' }); } catch (_) {}
+    showLogin('');
+  });
+
+  // /admin?login=<proof>: take the proof out of the address bar first, so a
+  // reload or a bookmark never replays it, then redeem it.
+  async function loginFromURL() {
+    const params = new URLSearchParams(location.search);
+    const proof = params.get('login');
+    if (proof === null) return;
+    params.delete('login');
+    const rest = params.toString();
+    history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+    let err;
+    try { err = await redeem(proof); } catch (e) { err = e.message || String(e); }
+    if (err) {
+      loginNotice = 'Login link ' + ({
+        'expired': 'has expired.',
+        'already used': 'was already used.',
+        'bad signature': 'is not valid.',
+        'malformed': 'is not valid.',
+      }[err] || 'failed: ' + err);
+    }
+  }
+
+  // -------------------------------------------------------------- polling
+
+  function startPolling() {
+    polling = true;
+    poll();
+  }
+
+  function stopPolling() {
+    polling = false;
+    clearTimeout(pollTimer);
+  }
+
+  function fmtDate(unix) {
+    const d = new Date(unix * 1000);
+    const p = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + '/' + p(d.getMonth() + 1) + '/' + p(d.getDate()) +
+      ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
+  async function poll() {
+    clearTimeout(pollTimer);
+    try {
+      const res = await fetch('/admin/sessions', { cache: 'no-store' });
+      let body = {};
+      try { body = await res.json(); } catch (_) {}
+      if (res.status === 401) {
+        noteServerTime(body);
+        showLogin(signedIn ? 'Session expired. Sign in again.' : loginNotice);
+        loginNotice = '';
+        return;
+      }
+      if (!res.ok) throw new Error('server ' + res.status);
+      if (!polling) return;
+      csrf = body.csrf || '';
+      if (!signedIn) showDash();
+      $('until').textContent = body.exp ? 'Signed in until ' + fmtDate(body.exp) : '';
+      render(body.sessions || []);
+      $('conn').textContent = '';
+    } catch (err) {
+      const msg = 'Cannot reach server: ' + (err.message || err);
+      if (!signedIn) {
+        showLogin(msg);
+        return;
+      }
+      $('conn').textContent = msg;
+    }
+    if (polling) pollTimer = setTimeout(poll, POLL_MS);
+  }
+
+  function render(list) {
+    const seen = new Set();
+    for (const s of list) {
+      seen.add(s.id);
+      let t = tiles.get(s.id);
+      if (!t) {
+        t = createTile(s);
+        tiles.set(s.id, t);
+        $('grid').appendChild(t.el);
+      } else if (t.dead && !document.hidden && Date.now() >= t.retryAt) {
+        // The viewer dropped but the session is still open: rejoin.
+        connectTile(t);
+      }
+      t.info = s;
+      paintInfo(t);
+    }
+    for (const [id, t] of tiles) {
+      if (seen.has(id)) continue;
+      if (focused === t) closeFocus();
+      destroyTile(t);
+      tiles.delete(id);
+    }
+    $('count').textContent = list.length === 1 ? '1 open session' : list.length + ' open sessions';
+    $('empty').hidden = list.length > 0;
+  }
+
+  // ---------------------------------------------------------------- tiles
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function createTile(s) {
+    const t = { id: s.id, info: s, client: null, display: null,
+                dead: false, retryAt: 0, paused: false };
+    t.el = el('div', 'tile');
+    t.screen = el('div', 'screen');
+    t.center = el('div', 'center');
+    const middle = el('div', 'middle');
+    t.holder = el('div', 'display');
+    middle.appendChild(t.holder);
+    t.center.appendChild(middle);
+    t.status = el('div', 'tile-status', 'Connecting…');
+    t.screen.append(t.center, t.status);
+
+    const info = el('div', 'info');
+    const name = el('div', 'name');
+    t.protoEl = el('span', 'proto');
+    t.nameEl = el('strong');
+    name.append(t.protoEl, t.nameEl);
+    t.metaEl = el('div', 'meta');
+    info.append(name, t.metaEl);
+    t.el.append(t.screen, info);
+
+    t.el.addEventListener('click', () => openFocus(t));
+    t.resizeObserver = new ResizeObserver(() => fit(t));
+    t.resizeObserver.observe(t.screen);
+
+    connectTile(t);
+    return t;
+  }
+
+  function setTileStatus(t, text, isError) {
+    t.status.textContent = text || '';
+    t.status.hidden = !text;
+    t.status.classList.toggle('error', !!isError);
+  }
+
+  function markDead(t, text, isError) {
+    t.dead = true;
+    t.retryAt = Date.now() + RETRY_MS;
+    setTileStatus(t, text, isError);
+  }
+
+  function connectTile(t) {
+    disconnectTile(t);
+    t.dead = false;
+    t.paused = false;
+    if (document.hidden) {
+      pauseTile(t);
+      return;
+    }
+    setTileStatus(t, 'Connecting…');
+
+    const tunnel = new Guacamole.WebSocketTunnel(wsBase + '/admin/websocket-tunnel');
+    const client = new Guacamole.Client(tunnel);
+    const display = client.getDisplay();
+    t.client = client;
+    t.display = display;
+    t.holder.appendChild(display.getElement());
+    display.onresize = () => fit(t);
+
+    // Swallow audio: returning a player stops guacamole-common-js from
+    // creating a real one for each tile.
+    client.onaudio = () => ({ sync() {} });
+
+    let failed = false;
+    const fail = (prefix, st) => {
+      if (t.client !== client) return;
+      failed = true;
+      const msg = st && st.message ? st.message : 'code 0x' + ((st && st.code) || 0).toString(16);
+      markDead(t, prefix + ': ' + msg, true);
+    };
+    client.onerror = (st) => fail('Error', st);
+    tunnel.onerror = (st) => fail('Tunnel error', st);
+    client.onstatechange = (state) => {
+      if (t.client !== client) return;
+      // 0=IDLE 1=CONNECTING 2=WAITING 3=CONNECTED 4=DISCONNECTING 5=DISCONNECTED
+      if (state === 3) setTileStatus(t, '');
+      else if (state === 5 && !failed) markDead(t, 'Disconnected');
+    };
+
+    const q = new URLSearchParams();
+    q.set('csrf', csrf);
+    q.set('id', t.id);
+    q.set('width', '1280');
+    q.set('height', '800');
+    q.set('dpi', '96');
+    q.append('image', 'image/png');
+    q.append('image', 'image/jpeg');
+    q.append('image', 'image/webp');
+    client.connect(q.toString());
+  }
+
+  function disconnectTile(t) {
+    if (!t.client) return;
+    const client = t.client;
+    t.client = null;
+    try { client.disconnect(); } catch (_) {}
+    const elem = t.display.getElement();
+    if (elem.parentNode) elem.parentNode.removeChild(elem);
+    t.display = null;
+  }
+
+  // guacd paces a connection to its slowest user, viewers included. A hidden
+  // tab stops rendering and stops answering sync, which would slow down the
+  // sessions being watched, so viewers leave while the tab is hidden.
+  function pauseTile(t) {
+    disconnectTile(t);
+    t.paused = true;
+    setTileStatus(t, 'Paused while this tab is hidden');
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    for (const t of tiles.values()) {
+      if (document.hidden) pauseTile(t);
+      else if (t.paused) connectTile(t);
+    }
+  });
+
+  function destroyTile(t) {
+    disconnectTile(t);
+    t.resizeObserver.disconnect();
+    t.el.remove();
+  }
+
+  function fit(t) {
+    if (!t.display) return;
+    const w = t.display.getWidth(), h = t.display.getHeight();
+    const box = focused === t ? $('focus-stage') : t.screen;
+    const bw = box.clientWidth, bh = box.clientHeight;
+    if (!w || !h || !bw || !bh) return;
+    t.display.scale(Math.min(bw / w, bh / h));
+  }
+
+  function fmtDuration(ms) {
+    const m = Math.max(0, Math.floor(ms / 60000));
+    if (m < 60) return m + 'm';
+    return Math.floor(m / 60) + 'h ' + (m % 60) + 'm';
+  }
+
+  function describe(s) {
+    let target = s.hostname || '';
+    if (target && s.port) target += ':' + s.port;
+    if (target && s.username) target = s.username + '@' + target;
+    return { name: s.title || target || s.protocol, target };
+  }
+
+  function metaText(s) {
+    const d = describe(s);
+    const parts = [];
+    if (s.title && d.target) parts.push(d.target);
+    parts.push('from ' + s.client);
+    parts.push(fmtDuration(Date.now() - Date.parse(s.started)));
+    if (s.viewers > 1) parts.push(s.viewers + ' viewers');
+    return parts.join(' · ');
+  }
+
+  function paintInfo(t) {
+    const s = t.info;
+    t.protoEl.textContent = s.protocol;
+    t.nameEl.textContent = describe(s).name;
+    t.metaEl.textContent = metaText(s);
+    t.el.title = new Date(s.started).toLocaleString();
+    if (focused === t) paintFocus();
+  }
+
+  // ---------------------------------------------------------------- focus
+
+  function paintFocus() {
+    const s = focused.info;
+    $('focus-proto').textContent = s.protocol;
+    $('focus-name').textContent = describe(s).name;
+    $('focus-meta').textContent = metaText(s);
+  }
+
+  function openFocus(t) {
+    if (focused) closeFocus();
+    focused = t;
+    $('focus-stage').appendChild(t.center);
+    $('focus').hidden = false;
+    paintFocus();
+    fit(t);
+  }
+
+  function closeFocus() {
+    if (!focused) return;
+    const t = focused;
+    focused = null;
+    t.screen.insertBefore(t.center, t.status);
+    $('focus').hidden = true;
+    fit(t);
+  }
+
+  $('focus-close').addEventListener('click', closeFocus);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeFocus(); });
+  new ResizeObserver(() => { if (focused) fit(focused); }).observe($('focus-stage'));
+
+  window.addEventListener('beforeunload', () => {
+    for (const t of tiles.values()) disconnectTile(t);
+  });
+
+  loginFromURL().then(startPolling);
+})();
+</script>
+</body>
+</html>

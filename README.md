@@ -68,7 +68,7 @@ browser  ──WebSocket──▶  guacweb  ──TCP──▶  guacd  ──RDP
 2. Dials `guacd` and runs the Guacamole protocol handshake (`select` → `args` → `size`/`audio`/`video`/`image`/`timezone` → `connect`) using the connection settings from the token payload.
 3. Upgrades the browser request to a WebSocket and bridges Guacamole protocol frames in both directions.
 
-There is no database, no user store, no session store. The token *is* the session.
+There is no database, no user store, no session store. The token *is* the session. (Open sessions are also kept in memory so the [admin console](#admin-console-admin) can list and watch them.)
 
 ## Environment variables
 
@@ -243,6 +243,74 @@ The server recomputes the HMAC, checks `ts` is within ±30s, mints a token and r
 
 Note: `/connect` requires a secure context for `crypto.subtle` — use HTTPS in production, or `http://localhost` for local testing. Anyone with the secret can connect to anywhere `guacd` can reach, so put `guacweb` on a trusted network or behind a reverse proxy with additional auth if you don&rsquo;t want to expose `/connect` publicly.
 
+
+## Admin console (`/admin`)
+
+`/admin` shows every open session as a live, read-only thumbnail. Click one to watch it full-window. Anyone who knows `GUACWEB_SECRET` can sign in.
+
+### Signing in
+
+Both ways send a one-time login proof, never the secret:
+
+```
+proof = ts "." nonce "." hex( HMAC-SHA256(secret, "guacweb-admin-login:" + ts + ":" + nonce) )
+```
+
+`ts` is Unix seconds and `nonce` is 8 to 64 characters from `[A-Za-z0-9_-]`. The server accepts a proof once, and only while `ts` is within 10 seconds of its clock.
+
+- **Form**: type the secret on `/admin`. The page signs a proof in the browser, as `/connect` does, against the server's clock.
+- **Link**: open `/admin?login=<proof>`. The page takes the proof out of the address bar, then redeems it, so the tab can stay open and reload freely. Link previews and crawlers don't run the page's script, so they can't spend the proof.
+
+A good proof gets a session cookie (`HttpOnly`, `SameSite=Strict`, `Path=/admin`, `Secure` over HTTPS) valid for 7 days. Every new login issues a fresh cookie, so signing in again pushes expiry out another 7 days. Sessions are signed with a key derived from the secret: changing `GUACWEB_SECRET` signs every admin out.
+
+Mint a link with the bundled CLI:
+
+```bash
+GUACWEB_SECRET=… guacweb admin-login --url=https://guacweb.example.com
+# → https://guacweb.example.com/admin?login=1796400000.3f9c….a41b…
+```
+
+Without `--url` it prints just the proof. From another website, mint it right before redirecting:
+
+```js
+import crypto from "node:crypto";
+
+function adminLoginURL(base, secret) {
+  const ts = Math.floor(Date.now() / 1000);
+  const nonce = crypto.randomBytes(16).toString("hex");
+  const mac = crypto.createHmac("sha256", secret)
+    .update(`guacweb-admin-login:${ts}:${nonce}`).digest("hex");
+  return `${base}/admin?login=${ts}.${nonce}.${mac}`;
+}
+```
+
+```python
+import hashlib, hmac, secrets, time
+
+def admin_login_url(base: str, secret: bytes) -> str:
+    ts, nonce = int(time.time()), secrets.token_hex(16)
+    mac = hmac.new(secret, f"guacweb-admin-login:{ts}:{nonce}".encode(), hashlib.sha256).hexdigest()
+    return f"{base}/admin?login={ts}.{nonce}.{mac}"
+```
+
+### How watching works
+
+- Each tunnel that reaches guacd's `ready` is registered in memory under a random ID, and unregistered when the tunnel closes.
+- Watching a session joins the existing guacd connection (`select` with its connection ID) with `read-only=true`. guacd ignores a read-only user's keyboard, mouse, clipboard and resize, and `guacweb` drops them before they reach guacd as well. guacd connection IDs never leave the server.
+- When the user's tunnel closes, `guacweb` closes its viewers too, so a watching admin never keeps a remote session alive.
+
+Endpoints, for scripting:
+
+| Method and path | Auth | Description |
+| --- | --- | --- |
+| `POST /admin/login` | body `{"login": "<proof>"}` | Sets the session cookie and returns `{"exp": <unix>}`. Failures return `{"error", "now"}`, where `error` is `malformed`, `bad signature`, `expired` or `already used`. |
+| `POST /admin/logout` | | Clears the cookie. |
+| `GET /admin/sessions` | cookie | `{"sessions", "exp", "csrf"}`. Each session has `id`, `protocol`, `title`, `hostname`, `port`, `username`, `client`, `started`, `viewers`. Never passwords. |
+| `GET /admin/websocket-tunnel?id=…&csrf=…` | cookie and `csrf` | Read-only Guacamole WebSocket tunnel to one session. `csrf` comes from `/admin/sessions`: other origins on the same site (another port or subdomain) get the cookie sent along but cannot read it. |
+
+Note: for RDP and VNC, guacd paces each connection to its slowest user, and a viewer counts as a user. An admin on a slow link, or a browser overloaded by many live thumbnails, slows down the screens it is watching. The console stops watching while its tab is hidden for the same reason.
+
+The user being watched gets no notice from `guacweb`.
 
 ## Build and Push
 

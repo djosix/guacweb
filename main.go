@@ -23,6 +23,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -242,7 +243,19 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin:     func(r *http.Request) bool { return true },
 }
 
-func tunnelHandler(secret []byte, guacdAddr string) http.HandlerFunc {
+func clientInfoFromQuery(q url.Values) clientInfo {
+	return clientInfo{
+		Width:    q.Get("width"),
+		Height:   q.Get("height"),
+		DPI:      q.Get("dpi"),
+		Audio:    q["audio"],
+		Video:    q["video"],
+		Image:    q["image"],
+		Timezone: q.Get("timezone"),
+	}
+}
+
+func tunnelHandler(secret []byte, guacdAddr string, reg *sessionRegistry) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		tok := q.Get("token")
@@ -255,109 +268,205 @@ func tunnelHandler(secret []byte, guacdAddr string) http.HandlerFunc {
 			http.Error(w, "invalid token: "+err.Error(), http.StatusUnauthorized)
 			return
 		}
-		ci := clientInfo{
-			Width:    q.Get("width"),
-			Height:   q.Get("height"),
-			DPI:      q.Get("dpi"),
-			Audio:    q["audio"],
-			Video:    q["video"],
-			Image:    q["image"],
-			Timezone: q.Get("timezone"),
+		client := r.RemoteAddr
+		if h, _, err := net.SplitHostPort(client); err == nil {
+			client = h
 		}
-
-		// Upgrade WebSocket BEFORE talking to guacd so that any backend failure
-		// surfaces to the browser as a Guacamole "error" instruction (which
-		// guac.onerror can render with a code + message). HTTP 502 from a
-		// failed upgrade collapses into a generic WebSocket close on the
-		// browser side and is invisible to the user.
-		ws, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer ws.Close()
-
-		var wmu sync.Mutex
-		writeText := func(b []byte) error {
-			wmu.Lock()
-			defer wmu.Unlock()
-			return ws.WriteMessage(websocket.TextMessage, b)
-		}
-		sendGuacError := func(msg string, code int) {
-			_ = writeText(encodeInstruction("error", msg, strconv.Itoa(code)))
-		}
-
-		guacd, err := net.DialTimeout("tcp", guacdAddr, 10*time.Second)
-		if err != nil {
-			log.Printf("guacd dial (%s): %v", guacdAddr, err)
-			sendGuacError("Cannot reach guacd at "+guacdAddr+": "+err.Error(),
-				guacStatusUpstreamNotFound)
-			return
-		}
-		defer guacd.Close()
-
-		grw := bufio.NewReadWriter(bufio.NewReaderSize(guacd, 64*1024), bufio.NewWriterSize(guacd, 64*1024))
-		if err := handshake(grw, payload, ci); err != nil {
-			log.Printf("handshake failed (%s): %v", payload.Protocol, err)
-			sendGuacError("guacd handshake failed: "+err.Error(),
-				guacStatusUpstreamError)
-			return
-		}
-
-		done := make(chan struct{})
-		var once sync.Once
-		closeAll := func() {
-			once.Do(func() {
-				close(done)
-				ws.Close()
-				guacd.Close()
+		// Register the session with the admin console once guacd says it is
+		// up; unregister when the tunnel closes.
+		onReady := func(guacdID string) func() {
+			id := reg.add(&liveSession{
+				Protocol: payload.Protocol,
+				Title:    payload.Title,
+				Hostname: payload.Parameters["hostname"],
+				Port:     payload.Parameters["port"],
+				Username: payload.Parameters["username"],
+				Client:   client,
+				Started:  time.Now().UTC(),
+				guacdID:  guacdID,
 			})
+			return func() { reg.remove(id) }
 		}
+		serveTunnel(w, r, guacdAddr, payload, clientInfoFromQuery(q),
+			tunnelOptions{label: payload.Protocol, onReady: onReady})
+	}
+}
 
-		// guacd -> ws: read one instruction, then opportunistically pull every
-		// instruction that's already sitting in the bufio.Reader and pack them
-		// into a single WebSocket text frame. Mirrors wwt/guac's batching to
-		// keep frame overhead down without adding latency.
+type tunnelOptions struct {
+	// label names the tunnel in logs.
+	label string
+	// onReady, if set, is called once with guacd's connection ID when guacd
+	// sends `ready`. The returned func, if any, runs when the tunnel closes.
+	onReady func(guacdID string) func()
+	// readOnly drops every browser→guacd instruction except the bookkeeping a
+	// passive viewer needs (see viewerOpcodes). guacd already ignores input
+	// from a read-only user; this keeps it from ever reaching guacd.
+	readOnly bool
+	// stop, if non-nil, closes the tunnel when it is closed.
+	stop <-chan struct{}
+}
+
+// serveTunnel upgrades the request to a WebSocket, runs the guacd handshake
+// for p and bridges Guacamole instructions in both directions until either
+// side closes.
+func serveTunnel(w http.ResponseWriter, r *http.Request, guacdAddr string, p *TokenPayload, ci clientInfo, opt tunnelOptions) {
+	// Upgrade WebSocket BEFORE talking to guacd so that any backend failure
+	// surfaces to the browser as a Guacamole "error" instruction (which
+	// guac.onerror can render with a code + message). HTTP 502 from a
+	// failed upgrade collapses into a generic WebSocket close on the
+	// browser side and is invisible to the user.
+	ws, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer ws.Close()
+
+	var wmu sync.Mutex
+	writeText := func(b []byte) error {
+		wmu.Lock()
+		defer wmu.Unlock()
+		return ws.WriteMessage(websocket.TextMessage, b)
+	}
+	sendGuacError := func(msg string, code int) {
+		_ = writeText(encodeInstruction("error", msg, strconv.Itoa(code)))
+	}
+
+	guacd, err := net.DialTimeout("tcp", guacdAddr, 10*time.Second)
+	if err != nil {
+		log.Printf("guacd dial (%s): %v", guacdAddr, err)
+		sendGuacError("Cannot reach guacd at "+guacdAddr+": "+err.Error(),
+			guacStatusUpstreamNotFound)
+		return
+	}
+	defer guacd.Close()
+
+	grw := bufio.NewReadWriter(bufio.NewReaderSize(guacd, 64*1024), bufio.NewWriterSize(guacd, 64*1024))
+	if err := handshake(grw, p, ci); err != nil {
+		log.Printf("handshake failed (%s): %v", opt.label, err)
+		sendGuacError("guacd handshake failed: "+err.Error(),
+			guacStatusUpstreamError)
+		return
+	}
+
+	done := make(chan struct{})
+	var once sync.Once
+	closeAll := func() {
+		once.Do(func() {
+			close(done)
+			ws.Close()
+			guacd.Close()
+		})
+	}
+
+	if opt.stop != nil {
 		go func() {
-			defer closeAll()
-			const maxBatch = 32 * 1024
-			buf := bytes.NewBuffer(make([]byte, 0, maxBatch))
-			for {
+			select {
+			case <-opt.stop:
+				closeAll()
+			case <-done:
+			}
+		}()
+	}
+
+	// guacd -> ws: read one instruction, then opportunistically pull every
+	// instruction that's already sitting in the bufio.Reader and pack them
+	// into a single WebSocket text frame. Mirrors wwt/guac's batching to
+	// keep frame overhead down without adding latency.
+	go func() {
+		defer closeAll()
+		// onReady's cleanup runs here, not in the handler, so it can't race
+		// with the registration below.
+		var cleanup func()
+		defer func() {
+			if cleanup != nil {
+				cleanup()
+			}
+		}()
+		readySeen := opt.onReady == nil
+		inspect := func(inst []string) {
+			if !readySeen && len(inst) >= 2 && inst[0] == "ready" {
+				readySeen = true
+				cleanup = opt.onReady(inst[1])
+			}
+		}
+		const maxBatch = 32 * 1024
+		buf := bytes.NewBuffer(make([]byte, 0, maxBatch))
+		for {
+			inst, err := readInstruction(grw.Reader)
+			if err != nil {
+				return
+			}
+			inspect(inst)
+			buf.Write(encodeInstruction(inst...))
+			for grw.Reader.Buffered() > 0 && buf.Len() < maxBatch {
 				inst, err := readInstruction(grw.Reader)
 				if err != nil {
+					_ = writeText(buf.Bytes())
 					return
 				}
+				inspect(inst)
 				buf.Write(encodeInstruction(inst...))
-				for grw.Reader.Buffered() > 0 && buf.Len() < maxBatch {
-					inst, err := readInstruction(grw.Reader)
-					if err != nil {
-						_ = writeText(buf.Bytes())
-						return
-					}
-					buf.Write(encodeInstruction(inst...))
-				}
-				if err := writeText(buf.Bytes()); err != nil {
-					return
-				}
-				buf.Reset()
 			}
-		}()
+			if err := writeText(buf.Bytes()); err != nil {
+				return
+			}
+			buf.Reset()
+		}
+	}()
 
-		// ws -> guacd: forward each text frame's payload directly
-		go func() {
-			defer closeAll()
-			for {
-				_, data, err := ws.ReadMessage()
-				if err != nil {
+	// ws -> guacd: forward each text frame's payload directly
+	go func() {
+		defer closeAll()
+		for {
+			_, data, err := ws.ReadMessage()
+			if err != nil {
+				return
+			}
+			if opt.readOnly {
+				if data, err = filterViewerInput(data); err != nil {
 					return
 				}
-				if _, err := guacd.Write(data); err != nil {
-					return
+				if len(data) == 0 {
+					continue
 				}
 			}
-		}()
+			if _, err := guacd.Write(data); err != nil {
+				return
+			}
+		}
+	}()
 
-		<-done
-		log.Printf("tunnel closed (%s)", payload.Protocol)
+	<-done
+	log.Printf("tunnel closed (%s)", opt.label)
+}
+
+// viewerOpcodes are the only browser→guacd instructions forwarded for a
+// read-only viewer: protocol bookkeeping, never input. "" is the tunnel's
+// internal ping, which the owner tunnel forwards as well.
+var viewerOpcodes = map[string]bool{
+	"":           true,
+	"sync":       true,
+	"ack":        true,
+	"nop":        true,
+	"disconnect": true,
+}
+
+// filterViewerInput returns the instructions in one WebSocket frame that a
+// read-only viewer may send, re-encoded. A malformed frame is an error.
+func filterViewerInput(data []byte) ([]byte, error) {
+	r := bufio.NewReader(bytes.NewReader(data))
+	var out []byte
+	for {
+		if _, err := r.Peek(1); err == io.EOF {
+			return out, nil
+		}
+		inst, err := readInstruction(r)
+		if err != nil {
+			return nil, err
+		}
+		if viewerOpcodes[inst[0]] {
+			out = append(out, encodeInstruction(inst...)...)
+		}
 	}
 }
 
@@ -498,6 +607,19 @@ func staticHandler(fsys fs.FS, modtime time.Time) http.Handler {
 	})
 }
 
+func newMux(sub fs.FS, modtime time.Time, secret []byte, guacdAddr string) *http.ServeMux {
+	mux := http.NewServeMux()
+	reg := newSessionRegistry()
+	registerAdmin(mux, newAdminAuth(secret), reg, guacdAddr, modtime)
+	mux.Handle("/websocket-tunnel", tunnelHandler(secret, guacdAddr, reg))
+	mux.Handle("/connect", connectHandler(sub, modtime, secret))
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("ok"))
+	})
+	mux.Handle("/", staticHandler(sub, modtime))
+	return mux
+}
+
 func runServe() {
 	guacdAddr := os.Getenv("GUACWEB_GUACD")
 	if guacdAddr == "" {
@@ -531,15 +653,7 @@ func runServe() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	modtime := binaryModtime()
-
-	mux := http.NewServeMux()
-	mux.Handle("/websocket-tunnel", tunnelHandler([]byte(secret), guacdAddr))
-	mux.Handle("/connect", connectHandler(sub, modtime, []byte(secret)))
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("ok"))
-	})
-	mux.Handle("/", staticHandler(sub, modtime))
+	mux := newMux(sub, binaryModtime(), []byte(secret), guacdAddr)
 
 	if tlsOn {
 		log.Printf("guacweb listening on %s (https), guacd=%s", listen, guacdAddr)
@@ -667,6 +781,9 @@ func main() {
 		switch os.Args[1] {
 		case "sign":
 			runSign(os.Args[2:])
+			return
+		case "admin-login":
+			runAdminLogin(os.Args[2:])
 			return
 		case "serve":
 			runServe()
