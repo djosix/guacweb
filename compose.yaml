@@ -15,6 +15,9 @@
 #   - VNC:  hostname=vnc   port=5900  password=tester
 #   - RDP:  hostname=rdp   port=3389  username=abc     password=abc
 #          (also tick "Ignore TLS certificate" and set security=any)
+#
+# Session recordings go to ./videos once recording is on (below, or at
+# /admin → Recordings), where the admin console plays and converts them.
 
 name: guacweb
 
@@ -37,6 +40,12 @@ services:
       GUACWEB_GUACD: guacd:4822
       GUACWEB_SECRET: ${GUACWEB_SECRET:-55688}
       GUACWEB_LISTEN: ":8080"
+      GUACWEB_RECORDING_DIR: /videos
+      # GUACWEB_RECORDING: 'on'            # record every session by default
+      # GUACWEB_RECORDING_MAX_SIZE: 10GiB  # oldest recordings go past this
+      # TZ: Asia/Taipei                    # time zone of recording file names
+    volumes:
+      - ./videos:/videos
     ports:
       - "8080:8080"
 

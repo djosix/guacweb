@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>guacweb · admin</title>
+<link rel="stylesheet" href="player.css">
 <style>
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
@@ -18,8 +19,16 @@
   button:disabled { opacity: .6; cursor: wait; }
   button.ghost { background: transparent; color: #bbb; border: 1px solid #333; font-weight: 500; }
   button.ghost:hover { background: #1a1a1a; color: #eee; }
+  button.danger { color: #f87171; border-color: #4a2323; }
+  button.danger:hover { background: #2a1414; color: #fca5a5; }
+  select, input[type="search"] {
+    background: #1a1a1a; color: #eee; border: 1px solid #333; border-radius: 4px;
+    padding: 6px 8px; font: inherit; font-size: 13px;
+  }
+  select:focus, input[type="search"]:focus { outline: none; border-color: #4a78d8; }
   .err { background: #3b1f1f; color: #fbb; padding: 10px 12px; border-radius: 4px;
          margin-top: 12px; white-space: pre-wrap; font-size: 13px; }
+  .muted { color: #888; }
 
   /* ---- login ---- */
   #login { max-width: 360px; margin: 18vh auto 0; padding: 0 16px; }
@@ -35,12 +44,25 @@
   #login button { width: 100%; padding: 11px; font-size: 14px; }
 
   /* ---- dashboard ---- */
-  header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 14px;
-           padding: 10px 16px; background: #111; border-bottom: 1px solid #222; }
+  header { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center;
+           gap: 8px 14px; padding: 10px 16px; background: #111; border-bottom: 1px solid #222; }
   header h1 { font-size: 15px; margin: 0; }
-  #count, #until { color: #888; font-size: 13px; }
+  #until { color: #888; font-size: 13px; }
   #conn { color: #fbb; font-size: 12px; }
   .spacer { flex: 1; }
+  .tabs { display: flex; gap: 2px; }
+  .tab { background: transparent; color: #999; font-weight: 500; padding: 6px 10px; }
+  .tab:hover { background: #1a1a1a; color: #eee; }
+  .tab[aria-selected="true"] { background: #1d2433; color: #fff; }
+  .tab .n { margin-left: 4px; color: #888; font-weight: 400; font-variant-numeric: tabular-nums; }
+  .tab .n:empty { display: none; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
+          background: transparent; color: #888; border: 1px solid #333; border-radius: 999px;
+          font: 600 11px/16px ui-monospace, SFMono-Regular, monospace; letter-spacing: .04em; }
+  .chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #555; }
+  .chip:hover { background: #1a1a1a; color: #ccc; }
+  .chip.on { color: #fca5a5; border-color: #5b2020; }
+  .chip.on::before { background: #ef4444; box-shadow: 0 0 0 3px rgba(239, 68, 68, .2); }
   #empty { color: #666; text-align: center; padding: 18vh 16px; }
   #grid { display: grid; gap: 14px; padding: 16px;
           grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); }
@@ -55,6 +77,11 @@
                  white-space: nowrap; }
   .proto { flex: none; color: #9bb4ef; background: #1b2540; border-radius: 3px; padding: 0 5px;
            font: 600 10px/16px ui-monospace, SFMono-Regular, monospace; text-transform: uppercase; }
+  .proto:empty { display: none; }
+  .badge { flex: none; border-radius: 3px; padding: 0 5px;
+           font: 600 10px/16px ui-monospace, SFMono-Regular, monospace; text-transform: uppercase; }
+  .badge.rec { color: #fca5a5; background: #3b1515; }
+  .badge.warn { color: #fcd34d; background: #3a2e12; }
   .meta { color: #888; font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis;
           white-space: nowrap; }
   .tile-status { position: absolute; inset: 0; display: flex; align-items: center;
@@ -70,17 +97,78 @@
   .display { display: inline-block; }
   .display * { position: relative; }
 
-  /* ---- focused session ---- */
-  #focus { position: fixed; inset: 0; z-index: 20; background: #000; display: flex;
-           flex-direction: column; }
-  #focus .bar { display: flex; align-items: center; gap: 12px; padding: 8px 14px;
-                background: #111; border-bottom: 1px solid #222; min-width: 0; }
-  #focus .bar .name { flex: 1; }
-  #focus .bar .meta { margin: 0; flex: none; }
+  /* ---- recordings ---- */
+  #recs-view { padding: 14px 16px 40px; }
+  .panel { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 12px;
+           padding: 10px 12px; background: #161616; border: 1px solid #232323; border-radius: 6px; }
+  .panel label { color: #bbb; font-size: 13px; }
+  .panel select { margin-left: 6px; }
+  #rec-state { font-size: 13px; color: #bbb; }
+  #rec-state.on { color: #fca5a5; }
+  .note { color: #777; font-size: 12px; }
+  .usage { display: inline-flex; align-items: center; gap: 8px; color: #999; font-size: 12px;
+           min-width: 0; overflow-wrap: anywhere; }
+  .usage .bar { flex: none; width: 90px; height: 5px; overflow: hidden; border-radius: 3px; background: #262626; }
+  .usage .bar > span { display: block; height: 100%; background: #2563eb; }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .toolbar button { padding: 6px 12px; }
+  .toolbar button:disabled { opacity: .4; cursor: default; }
+  #rec-folder { max-width: 320px; }
+  #rec-search { flex: 1; min-width: 180px; max-width: 380px; }
+  .check { display: inline-flex; align-items: center; gap: 8px; margin-right: 6px; color: #bbb;
+           font-size: 13px; cursor: pointer; }
+  input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: #2563eb; cursor: pointer; }
+
+  table.recs { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .recs th { padding: 6px 8px; border-bottom: 1px solid #262626; color: #777; font-size: 12px;
+             font-weight: 500; text-align: left; white-space: nowrap; }
+  .recs td { padding: 7px 8px; border-bottom: 1px solid #1c1c1c; vertical-align: middle; }
+  .recs tbody tr:hover td { background: #151515; }
+  .recs tbody tr.sel td { background: #13203a; }
+  .c-check { width: 30px; }
+  .c-when, .c-len, .c-size, .c-from { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .c-len, .c-size { text-align: right; }
+  .c-what { width: 100%; max-width: 0; }
+  .recs .name { cursor: pointer; }
+  .recs .name:hover strong { text-decoration: underline; }
+  .path { margin-top: 1px; overflow: hidden; color: #777; text-overflow: ellipsis; white-space: nowrap;
+          font: 12px/1.5 ui-monospace, SFMono-Regular, monospace; }
+  .path .target { color: #999; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .path a { color: #9bb4ef; text-decoration: none; }
+  .path a:hover { text-decoration: underline; }
+  .c-act { white-space: nowrap; text-align: right; }
+  button.mini { margin-left: 4px; padding: 4px 8px; background: transparent; color: #bbb;
+                border: 1px solid #2c2c2c; font-size: 12px; font-weight: 500; }
+  button.mini:hover { background: #1f1f1f; color: #fff; }
+  button.mini.danger { color: #f87171; border-color: #3b1f1f; }
+  button.mini.danger:hover { background: #2a1414; color: #fca5a5; }
+  button.mini:disabled { opacity: .35; cursor: default; }
+  .empty { padding: 12vh 16px; color: #666; text-align: center; }
+  .more { padding: 14px; text-align: center; }
+  @media (max-width: 760px) {
+    .c-from, .c-size { display: none; }
+  }
+
+  /* ---- overlays: a focused session, the player ---- */
+  .overlay { position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column;
+             background: #000; }
+  #pov { z-index: 30; }
+  .overlay .bar { display: flex; align-items: center; gap: 12px; padding: 8px 14px;
+                  background: #111; border-bottom: 1px solid #222; min-width: 0; }
+  .overlay .bar .name { flex: 1; }
+  .overlay .bar .meta { flex: 0 1 auto; min-width: 0; margin: 0; }
+  .overlay .bar button { flex: none; }
   #focus-stage { position: relative; flex: 1; overflow: hidden; }
+  #pov-stage { position: relative; flex: 1; min-height: 0; }
+
+  body.over::after { content: "Drop a .guac or .guac.gz recording to play it"; position: fixed; inset: 0;
+                     z-index: 200; display: flex; align-items: center; justify-content: center;
+                     background: rgba(22, 33, 58, .88); color: #dbe4ff; font-size: 16px;
+                     pointer-events: none; }
 </style>
 <script src="vendor/guacamole-common-js/guacamole-common.min.js"></script>
 <script src="hmac.js"></script>
+<script src="player.js"></script>
 </head>
 <body>
 
@@ -98,30 +186,95 @@
 <section id="dash" hidden>
   <header>
     <h1>guacweb admin</h1>
-    <span id="count"></span>
+    <nav class="tabs" role="tablist" aria-label="Views">
+      <button class="tab" id="tab-live" type="button" role="tab">Live<span class="n" id="count"></span></button>
+      <button class="tab" id="tab-recs" type="button" role="tab">Recordings<span class="n" id="rec-count"></span></button>
+    </nav>
     <span id="conn"></span>
     <span class="spacer"></span>
+    <button class="chip" id="rec-chip" type="button" hidden></button>
     <span id="until"></span>
     <button class="ghost" id="logout">Sign out</button>
   </header>
-  <div id="empty" hidden>No open sessions.</div>
-  <div id="grid"></div>
+
+  <div id="live-view">
+    <div id="empty" hidden>No open sessions.</div>
+    <div id="grid"></div>
+  </div>
+
+  <div id="recs-view" hidden>
+    <div class="panel">
+      <label>Record new sessions
+        <select id="rec-mode">
+          <option value="default">Default</option>
+          <option value="on">On</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+      <span id="rec-state"></span>
+      <span class="note">Changes apply to sessions that start from now on.</span>
+      <span class="spacer"></span>
+      <span class="usage" id="rec-usage-box" hidden><span class="bar"><span id="rec-meter"></span></span><span id="rec-usage"></span></span>
+    </div>
+    <div class="toolbar">
+      <select id="rec-folder" aria-label="Folder"><option value="all">All folders</option></select>
+      <input type="search" id="rec-search" placeholder="Filter by path, target, user, client" aria-label="Filter">
+      <span class="spacer"></span>
+      <input type="file" id="rec-file" accept=".guac,.gz,application/gzip" hidden>
+      <button class="ghost" id="rec-open" type="button">Play a local file…</button>
+      <button class="ghost" id="rec-refresh" type="button">Refresh</button>
+    </div>
+    <div class="toolbar">
+      <label class="check"><input type="checkbox" id="rec-all" aria-label="Select all shown"><span id="rec-sel"></span></label>
+      <button class="ghost" id="rec-dl-guac" type="button" disabled>Download .guac</button>
+      <button class="ghost" id="rec-dl-mp4" type="button" disabled>Download .mp4</button>
+      <button class="ghost danger" id="rec-del" type="button" disabled>Delete</button>
+      <span class="spacer"></span>
+      <button class="ghost danger" id="rec-del-all" type="button" disabled>Delete all…</button>
+    </div>
+    <div class="err" id="rec-err" hidden></div>
+    <table class="recs" id="rec-table" hidden>
+      <thead><tr>
+        <th class="c-check"></th><th class="c-when">Started</th><th class="c-what">Recording</th>
+        <th class="c-from">From</th><th class="c-len">Length</th><th class="c-size">Size</th><th class="c-act"></th>
+      </tr></thead>
+      <tbody id="rec-body"></tbody>
+    </table>
+    <div class="empty" id="rec-empty" hidden></div>
+    <div class="more" id="rec-more" hidden><button class="ghost" id="rec-more-btn" type="button"></button></div>
+  </div>
 </section>
 
-<div id="focus" hidden>
+<div class="overlay" id="focus" hidden>
   <div class="bar">
-    <div class="name"><span class="proto" id="focus-proto"></span><strong id="focus-name"></strong></div>
+    <div class="name"><span class="proto" id="focus-proto"></span><strong id="focus-name"></strong><span class="badge rec" id="focus-rec" hidden>REC</span></div>
     <div class="meta" id="focus-meta"></div>
     <button class="ghost" id="focus-close">Close (Esc)</button>
   </div>
   <div id="focus-stage"></div>
 </div>
 
+<div class="overlay" id="pov" hidden>
+  <div class="bar">
+    <div class="name"><span class="proto" id="pov-proto"></span><strong id="pov-name"></strong><span class="badge rec" id="pov-rec" hidden title="Still recording: this shows what was saved when you opened it">REC</span></div>
+    <div class="meta" id="pov-meta"></div>
+    <button class="ghost" id="pov-guac" type="button">Download .guac</button>
+    <button class="ghost" id="pov-mp4" type="button">Download .mp4</button>
+    <button class="ghost" id="pov-close" type="button">Close (Esc)</button>
+  </div>
+  <div id="pov-stage"></div>
+</div>
+
+<form id="dl-form" method="post" action="/admin/recordings/download" hidden></form>
+
 <script>
 (function () {
   const $ = (id) => document.getElementById(id);
+  const P = window.guacwebPlayer;
   const POLL_MS = 3000;
   const RETRY_MS = 5000;
+  const REC_POLL_MS = 10000;
+  const REC_PAGE = 1000;     // recordings drawn per "show more"
   const wsBase = (location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host;
 
   let csrf = '';             // from /admin/sessions, required to open viewers
@@ -132,6 +285,7 @@
   let polling = false;
   const tiles = new Map();   // session id -> tile
   let focused = null;        // tile shown in #focus
+  let view = viewFromHash(); // 'live' or 'recordings'
 
   // ---------------------------------------------------------------- login
 
@@ -142,9 +296,12 @@
   function showLogin(msg) {
     signedIn = false;
     stopPolling();
+    stopRecPolling();
     closeFocus();
+    closePlayer();
     for (const t of tiles.values()) destroyTile(t);
     tiles.clear();
+    resetRecordings();
     csrf = '';
     $('dash').hidden = true;
     $('login').hidden = false;
@@ -158,6 +315,7 @@
     signedIn = true;
     $('login').hidden = true;
     $('dash').hidden = false;
+    setView(view);
   }
 
   // A login proof: "<exp>.<nonce>.<hmac>". Only someone who knows the secret
@@ -244,12 +402,15 @@
     clearTimeout(pollTimer);
   }
 
-  function fmtDate(unix) {
-    const d = new Date(unix * 1000);
+  function fmtDateTime(d) {
     const p = (n) => String(n).padStart(2, '0');
     return d.getFullYear() + '/' + p(d.getMonth() + 1) + '/' + p(d.getDate()) +
       ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
   }
+
+  function fmtDate(unix) { return fmtDateTime(new Date(unix * 1000)); }
+
+  function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
 
   async function poll() {
     clearTimeout(pollTimer);
@@ -268,6 +429,7 @@
       csrf = body.csrf || '';
       if (!signedIn) showDash();
       $('until').textContent = body.exp ? 'Signed in until ' + fmtDate(body.exp) : '';
+      if (body.recording) setRecSettings(body.recording);
       render(body.sessions || []);
       $('conn').textContent = '';
     } catch (err) {
@@ -290,7 +452,7 @@
         t = createTile(s);
         tiles.set(s.id, t);
         $('grid').appendChild(t.el);
-      } else if (t.dead && !document.hidden && Date.now() >= t.retryAt) {
+      } else if (t.dead && viewersAllowed() && Date.now() >= t.retryAt) {
         // The viewer dropped but the session is still open: rejoin.
         connectTile(t);
       }
@@ -303,9 +465,36 @@
       destroyTile(t);
       tiles.delete(id);
     }
-    $('count').textContent = list.length === 1 ? '1 open session' : list.length + ' open sessions';
+    $('count').textContent = list.length ? String(list.length) : '';
+    $('tab-live').title = plural(list.length, 'open session');
     $('empty').hidden = list.length > 0;
   }
+
+  // ---------------------------------------------------------------- views
+
+  function viewFromHash() {
+    return location.hash === '#recordings' ? 'recordings' : 'live';
+  }
+
+  function setView(v) {
+    view = v;
+    const recsShown = view === 'recordings';
+    $('live-view').hidden = recsShown;
+    $('recs-view').hidden = !recsShown;
+    $('tab-live').setAttribute('aria-selected', String(!recsShown));
+    $('tab-recs').setAttribute('aria-selected', String(recsShown));
+    const hash = recsShown ? '#recordings' : '';
+    if (location.hash !== hash) history.replaceState(null, '', location.pathname + location.search + hash);
+    if (recsShown) closeFocus();
+    syncViewers();
+    if (recsShown && signedIn) loadRecordings();
+    else stopRecPolling();
+  }
+
+  $('tab-live').addEventListener('click', () => setView('live'));
+  $('tab-recs').addEventListener('click', () => setView('recordings'));
+  $('rec-chip').addEventListener('click', () => setView('recordings'));
+  window.addEventListener('hashchange', () => { if (signedIn) setView(viewFromHash()); });
 
   // ---------------------------------------------------------------- tiles
 
@@ -314,6 +503,12 @@
     if (cls) e.className = cls;
     if (text !== undefined) e.textContent = text;
     return e;
+  }
+
+  function badge(kind, text, title) {
+    const b = el('span', 'badge ' + kind, text);
+    if (title) b.title = title;
+    return b;
   }
 
   function createTile(s) {
@@ -333,7 +528,9 @@
     const name = el('div', 'name');
     t.protoEl = el('span', 'proto');
     t.nameEl = el('strong');
-    name.append(t.protoEl, t.nameEl);
+    t.recEl = badge('rec', 'REC');
+    t.recEl.hidden = true;
+    name.append(t.protoEl, t.nameEl, t.recEl);
     t.metaEl = el('div', 'meta');
     info.append(name, t.metaEl);
     t.el.append(t.screen, info);
@@ -362,7 +559,7 @@
     disconnectTile(t);
     t.dead = false;
     t.paused = false;
-    if (document.hidden) {
+    if (!viewersAllowed()) {
       pauseTile(t);
       return;
     }
@@ -420,18 +617,30 @@
 
   // guacd paces a connection to its slowest user, viewers included. A hidden
   // tab stops rendering and stops answering sync, which would slow down the
-  // sessions being watched, so viewers leave while the tab is hidden.
+  // sessions being watched, so viewers leave while the tab is hidden. They
+  // also leave while nobody looks at them: on the Recordings view, or while
+  // the player is open.
+  function viewersAllowed() {
+    return signedIn && !document.hidden && view === 'live' && !playerOpen;
+  }
+
   function pauseTile(t) {
     disconnectTile(t);
     t.paused = true;
-    setTileStatus(t, 'Paused while this tab is hidden');
+    setTileStatus(t, document.hidden ? 'Paused while this tab is hidden' : 'Paused');
+  }
+
+  function syncViewers() {
+    const ok = viewersAllowed();
+    for (const t of tiles.values()) {
+      if (!ok) { if (!t.paused) pauseTile(t); }
+      else if (t.paused) connectTile(t);
+    }
   }
 
   document.addEventListener('visibilitychange', () => {
-    for (const t of tiles.values()) {
-      if (document.hidden) pauseTile(t);
-      else if (t.paused) connectTile(t);
-    }
+    syncViewers();
+    if (!document.hidden && signedIn && view === 'recordings') loadRecordings();
   });
 
   function destroyTile(t) {
@@ -477,6 +686,8 @@
     t.protoEl.textContent = s.protocol;
     t.nameEl.textContent = describe(s).name;
     t.metaEl.textContent = metaText(s);
+    t.recEl.hidden = !s.recording;
+    t.recEl.title = s.recording ? 'Recording to ' + s.recording : '';
     t.el.title = new Date(s.started).toLocaleString();
     if (focused === t) paintFocus();
   }
@@ -488,6 +699,8 @@
     $('focus-proto').textContent = s.protocol;
     $('focus-name').textContent = describe(s).name;
     $('focus-meta').textContent = metaText(s);
+    $('focus-rec').hidden = !s.recording;
+    $('focus-rec').title = s.recording ? 'Recording to ' + s.recording : '';
   }
 
   function openFocus(t) {
@@ -509,8 +722,684 @@
   }
 
   $('focus-close').addEventListener('click', closeFocus);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeFocus(); });
   new ResizeObserver(() => { if (focused) fit(focused); }).observe($('focus-stage'));
+
+  // ----------------------------------------------------------- recordings
+
+  let recSettings = null;    // {enabled, mode, default, env, dir, max_bytes}
+  let recUsage = null;       // bytes used by recordings and their sidecars
+  let recs = [];             // newest first
+  let recByPath = new Map();
+  let recLoaded = false;
+  let shown = [];            // recs that pass the filter, drawn or not
+  const selected = new Set(); // paths, always a subset of shown
+  const rows = new Map();    // path -> drawn row
+  let lastClicked = null;    // for shift-click ranges
+  let recLimit = REC_PAGE;
+  let folder = 'all';        // 'all', 'top', or 'd:' + folder path
+  let folderSig = '';
+  let recTimer = null;
+  let recSeq = 0;
+  let modeSaving = false;
+  let loadErr = '', actionErr = '';
+
+  function resetRecordings() {
+    recs = [];
+    recByPath = new Map();
+    recLoaded = false;
+    recUsage = null;
+    shown = [];
+    selected.clear();
+    for (const r of rows.values()) r.tr.remove();
+    rows.clear();
+    lastClicked = null;
+    recLimit = REC_PAGE;
+    loadErr = actionErr = '';
+    paintRecError();
+    paintRecordings();
+  }
+
+  function stopRecPolling() {
+    clearTimeout(recTimer);
+    recTimer = null;
+  }
+
+  function scheduleRecPoll() {
+    stopRecPolling();
+    if (signedIn && view === 'recordings' && !document.hidden) recTimer = setTimeout(loadRecordings, REC_POLL_MS);
+  }
+
+  async function loadRecordings() {
+    stopRecPolling();
+    const seq = ++recSeq;
+    try {
+      const res = await fetch('/admin/recordings', { cache: 'no-store' });
+      let body = {};
+      try { body = await res.json(); } catch (_) {}
+      if (seq !== recSeq || !signedIn) return;
+      if (res.status === 401) { poll(); return; } // poll shows the sign-in form
+      if (!res.ok) throw new Error(body.error || 'server ' + res.status);
+      applyRecordings(body);
+      loadErr = '';
+    } catch (err) {
+      if (seq !== recSeq) return;
+      loadErr = 'Cannot load recordings: ' + (err.message || err);
+    }
+    paintRecError();
+    scheduleRecPoll();
+  }
+
+  function applyRecordings(body) {
+    if (body.settings) recSettings = body.settings;
+    recUsage = body.usage || 0;
+    recs = body.recordings || [];
+    recByPath = new Map(recs.map((e) => [e.path, e]));
+    recLoaded = true;
+    paintSettings();
+    paintFolders();
+    paintRecordings();
+  }
+
+  function paintRecError() {
+    const msg = [actionErr, loadErr].filter(Boolean).join('\n');
+    $('rec-err').textContent = msg;
+    $('rec-err').hidden = !msg;
+  }
+
+  function setActionError(msg) {
+    actionErr = msg || '';
+    paintRecError();
+  }
+
+  // ----------------------------------------------- recording on, off, usage
+
+  function setRecSettings(st) {
+    recSettings = st;
+    paintSettings();
+  }
+
+  function paintSettings() {
+    const st = recSettings;
+    const chip = $('rec-chip');
+    if (!st) { chip.hidden = true; return; }
+    chip.hidden = false;
+    chip.classList.toggle('on', !!st.enabled);
+    chip.textContent = st.enabled ? 'REC' : 'REC off';
+    chip.title = (st.enabled ? 'New sessions are recorded.' : 'New sessions are not recorded.') + ' Click to see recordings.';
+    const sel = $('rec-mode');
+    const label = 'Default (' + (st.default ? 'on' : 'off') + (st.env ? ', from GUACWEB_RECORDING' : '') + ')';
+    if (sel.options[0].textContent !== label) sel.options[0].textContent = label;
+    if (!modeSaving && sel.value !== st.mode) sel.value = st.mode;
+    $('rec-state').textContent = st.enabled ? 'New sessions are recorded.' : 'New sessions are not recorded.';
+    $('rec-state').classList.toggle('on', !!st.enabled);
+    paintUsage();
+  }
+
+  function paintUsage() {
+    const st = recSettings;
+    const box = $('rec-usage-box');
+    if (!st || recUsage === null) { box.hidden = true; return; }
+    box.hidden = false;
+    const max = st.max_bytes || 0;
+    $('rec-usage').textContent = P.fmtBytes(recUsage) + (max > 0 ? ' of ' + P.fmtBytes(max) : '') + ' in ' + st.dir;
+    $('rec-meter').parentNode.hidden = !(max > 0);
+    $('rec-meter').style.width = (max > 0 ? Math.min(100, recUsage / max * 100) : 0) + '%';
+    box.title = max > 0
+      ? 'When recordings pass ' + P.fmtBytes(max) + ', the oldest are deleted (GUACWEB_RECORDING_MAX_SIZE).'
+      : 'No size limit (GUACWEB_RECORDING_MAX_SIZE=0).';
+  }
+
+  $('rec-mode').addEventListener('change', async () => {
+    const sel = $('rec-mode');
+    modeSaving = true;
+    sel.disabled = true;
+    try {
+      const res = await fetch('/admin/recordings/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+        body: JSON.stringify({ mode: sel.value }),
+      });
+      let body = {};
+      try { body = await res.json(); } catch (_) {}
+      if (res.status === 401) { poll(); return; }
+      if (!res.ok) throw new Error(body.error || 'server ' + res.status);
+      recSettings = body;
+      setActionError('');
+    } catch (err) {
+      setActionError('Cannot change recording: ' + (err.message || err));
+    } finally {
+      modeSaving = false;
+      sel.disabled = false;
+      paintSettings();
+    }
+  });
+
+  // ---------------------------------------------------------- folders, filter
+
+  function folderOf(path) {
+    const i = path.lastIndexOf('/');
+    return i < 0 ? '' : path.slice(0, i);
+  }
+
+  // The folder picker lists every folder at every depth; a folder shows
+  // what is in it and in its subfolders.
+  function paintFolders() {
+    const counts = new Map();
+    let top = 0;
+    for (const e of recs) {
+      const dir = folderOf(e.path);
+      if (!dir) { top++; continue; }
+      let acc = '';
+      for (const part of dir.split('/')) {
+        acc = acc ? acc + '/' + part : part;
+        counts.set(acc, (counts.get(acc) || 0) + 1);
+      }
+    }
+    // Keep the folder picked even once it is empty, so the view holds still.
+    if (folder.startsWith('d:') && !counts.has(folder.slice(2))) counts.set(folder.slice(2), 0);
+    const opts = [['all', 'All folders (' + recs.length + ')']];
+    if (counts.size || folder === 'top') opts.push(['top', 'Top level only (' + top + ')']);
+    for (const f of [...counts.keys()].sort()) opts.push(['d:' + f, f + '/ (' + counts.get(f) + ')']);
+    const sel = $('rec-folder');
+    const sig = JSON.stringify(opts);
+    if (sig !== folderSig) {
+      folderSig = sig;
+      sel.replaceChildren(...opts.map(([v, text]) => {
+        const o = el('option', '', text);
+        o.value = v;
+        return o;
+      }));
+    }
+    sel.value = folder;
+  }
+
+  function setFolder(v) {
+    folder = v;
+    recLimit = REC_PAGE;
+    paintFolders();
+    paintRecordings();
+  }
+
+  $('rec-folder').addEventListener('change', () => setFolder($('rec-folder').value));
+  $('rec-search').addEventListener('input', () => { recLimit = REC_PAGE; paintRecordings(); });
+
+  function searchText(e) {
+    const m = e.meta || {};
+    return [e.path, m.protocol, m.title, m.hostname, m.port, m.username, m.client, m.session]
+      .filter(Boolean).join(' ').toLowerCase();
+  }
+
+  function filterRecordings() {
+    const terms = $('rec-search').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const want = folder.startsWith('d:') ? folder.slice(2) : null;
+    return recs.filter((e) => {
+      const dir = folderOf(e.path);
+      if (folder === 'top' && dir) return false;
+      if (want !== null && dir !== want && !dir.startsWith(want + '/')) return false;
+      if (terms.length) {
+        const text = searchText(e);
+        for (const t of terms) if (!text.includes(t)) return false;
+      }
+      return true;
+    });
+  }
+
+  function filtering() {
+    return folder !== 'all' || !!$('rec-search').value.trim();
+  }
+
+  // ------------------------------------------------------------------ list
+
+  const ROW_ACTIONS = [
+    ['play', 'Play', 'Play this recording'],
+    ['guac', '.guac', 'Download as .guac'],
+    ['mp4', '.mp4', 'Convert to MP4 in this browser and download it'],
+    ['del', 'Delete', 'Delete this recording'],
+  ];
+
+  function recStarted(e) {
+    return new Date(e.meta && e.meta.started ? e.meta.started : e.modified);
+  }
+
+  // How long a recording runs: exact once it ended, up to now while it
+  // records, and up to its last write if guacweb stopped before it ended.
+  function recLength(e) {
+    const m = e.meta;
+    if (!m || !m.started) return null;
+    const start = Date.parse(m.started);
+    if (m.ended) return { ms: Date.parse(m.ended) - start };
+    if (e.active) return { ms: Date.now() + clockOffset * 1000 - start };
+    return { ms: Date.parse(e.modified) - start, approx: true };
+  }
+
+  function createRow(path) {
+    const r = { path, sig: '' };
+    r.tr = el('tr');
+    r.tr.dataset.path = path;
+    const tdCheck = el('td', 'c-check');
+    r.check = el('input');
+    r.check.type = 'checkbox';
+    r.check.setAttribute('aria-label', 'Select');
+    tdCheck.appendChild(r.check);
+    r.when = el('td', 'c-when');
+    r.what = el('td', 'c-what');
+    r.from = el('td', 'c-from');
+    r.len = el('td', 'c-len');
+    r.size = el('td', 'c-size');
+    const act = el('td', 'c-act');
+    for (const [a, text, title] of ROW_ACTIONS) {
+      const b = el('button', 'mini' + (a === 'del' ? ' danger' : ''), text);
+      b.type = 'button';
+      b.dataset.act = a;
+      b.title = title;
+      act.appendChild(b);
+      if (a === 'del') r.del = b;
+    }
+    r.tr.append(tdCheck, r.when, r.what, r.from, r.len, r.size, act);
+    return r;
+  }
+
+  function fillRow(r, e) {
+    const m = e.meta;
+    const started = recStarted(e);
+    r.when.textContent = fmtDateTime(started);
+    r.when.title = (m ? 'Started ' : 'File last written ') + started.toLocaleString();
+    r.when.classList.toggle('muted', !m);
+
+    const d = m ? describe(m) : null;
+    const line = el('div', 'name');
+    line.title = 'Play';
+    if (m && m.protocol) line.appendChild(el('span', 'proto', m.protocol));
+    line.appendChild(el('strong', '', (d && d.name) || P.baseName(e.path)));
+    if (e.active) line.appendChild(badge('rec', 'REC', 'Still recording: playing it shows what is saved so far'));
+    else if (m && !m.ended) line.appendChild(badge('warn', 'Interrupted', 'guacweb stopped before this session ended; it plays up to where it stopped'));
+    if (m && m.error) line.appendChild(badge('warn', 'Stopped early', m.error));
+
+    // The path, with each folder a link that filters to it.
+    const sub = el('div', 'path');
+    if (m && m.title && d.target) sub.append(el('span', 'target', d.target), '  ');
+    const parts = e.path.split('/');
+    let acc = '';
+    for (let i = 0; i < parts.length - 1; i++) {
+      acc = acc ? acc + '/' + parts[i] : parts[i];
+      const a = el('a', '', parts[i]);
+      a.href = '#recordings';
+      a.dataset.folder = acc;
+      a.title = 'Show only ' + acc + '/';
+      sub.append(a, '/');
+    }
+    sub.append(parts[parts.length - 1]);
+    sub.title = e.path;
+    r.what.replaceChildren(line, sub);
+
+    r.from.textContent = (m && m.client) || '';
+    const len = recLength(e);
+    r.len.textContent = len ? (len.approx ? '≈ ' : '') + P.fmtTime(len.ms) : '';
+    r.len.title = len && len.approx ? 'Until the last write' : '';
+    r.size.textContent = P.fmtBytes(e.size);
+    r.del.disabled = !!e.active;
+    r.del.title = e.active ? 'Still recording: it can be deleted once the session ends' : 'Delete this recording';
+  }
+
+  function paintRecordings() {
+    shown = filterRecordings();
+    const inView = new Set(shown.map((e) => e.path));
+    for (const p of selected) if (!inView.has(p)) selected.delete(p);
+
+    // Rows are kept per path and only redrawn when they change, so a refresh
+    // never yanks a button from under the pointer.
+    const drawn = shown.slice(0, recLimit);
+    const body = $('rec-body');
+    const keep = new Set();
+    let prev = null;
+    for (const e of drawn) {
+      keep.add(e.path);
+      let r = rows.get(e.path);
+      if (!r) { r = createRow(e.path); rows.set(e.path, r); }
+      const sig = JSON.stringify(e);
+      if (r.sig !== sig || e.active) { fillRow(r, e); r.sig = sig; }
+      const at = prev ? prev.nextSibling : body.firstChild;
+      if (at !== r.tr) body.insertBefore(r.tr, at);
+      prev = r.tr;
+    }
+    for (const [p, r] of rows) {
+      if (!keep.has(p)) { r.tr.remove(); rows.delete(p); }
+    }
+
+    const empty = $('rec-empty');
+    if (!recLoaded) empty.textContent = 'Loading…';
+    else if (!recs.length) {
+      empty.textContent = 'No recordings yet.' +
+        (recSettings && !recSettings.enabled ? ' Recording is off; turn it on above to record new sessions.' : '');
+    } else empty.textContent = 'No recordings match this filter.';
+    empty.hidden = recLoaded && shown.length > 0;
+    $('rec-table').hidden = !shown.length;
+
+    const more = shown.length - drawn.length;
+    $('rec-more').hidden = more <= 0;
+    if (more > 0) $('rec-more-btn').textContent = 'Show ' + Math.min(more, REC_PAGE) + ' more (' + more + ' not shown)';
+    $('rec-count').textContent = recLoaded && recs.length ? String(recs.length) : '';
+    $('rec-del-all').textContent = filtering() ? 'Delete all matching…' : 'Delete all…';
+    $('rec-del-all').disabled = !shown.some((e) => !e.active);
+    paintSelection();
+  }
+
+  function isActive(path) {
+    const e = recByPath.get(path);
+    return !!(e && e.active);
+  }
+
+  function paintSelection() {
+    for (const [p, r] of rows) {
+      const on = selected.has(p);
+      r.check.checked = on;
+      r.tr.classList.toggle('sel', on);
+    }
+    const n = selected.size;
+    const all = $('rec-all');
+    all.checked = n > 0 && n === shown.length;
+    all.indeterminate = n > 0 && n < shown.length;
+    all.disabled = !shown.length;
+    $('rec-sel').textContent = n ? n + ' selected'
+      : shown.length === recs.length ? plural(recs.length, 'recording')
+      : shown.length + ' of ' + plural(recs.length, 'recording');
+    $('rec-dl-guac').disabled = $('rec-dl-mp4').disabled = !n;
+    let deletable = false;
+    for (const p of selected) if (!isActive(p)) { deletable = true; break; }
+    $('rec-del').disabled = !deletable;
+  }
+
+  // Selected paths, in list order.
+  function selectedPaths() {
+    return shown.filter((e) => selected.has(e.path)).map((e) => e.path);
+  }
+
+  function selectRow(path, on, range) {
+    const paths = shown.map((e) => e.path);
+    const i = paths.indexOf(path);
+    const j = range && lastClicked !== null ? paths.indexOf(lastClicked) : -1;
+    const lo = j < 0 ? i : Math.min(i, j), hi = j < 0 ? i : Math.max(i, j);
+    for (let k = lo; k >= 0 && k <= hi; k++) {
+      if (on) selected.add(paths[k]);
+      else selected.delete(paths[k]);
+    }
+    lastClicked = path;
+    paintSelection();
+  }
+
+  $('rec-all').addEventListener('change', () => {
+    if ($('rec-all').checked) for (const e of shown) selected.add(e.path);
+    else selected.clear();
+    paintSelection();
+  });
+
+  $('rec-body').addEventListener('click', (ev) => {
+    const tr = ev.target.closest('tr');
+    if (!tr) return;
+    const path = tr.dataset.path;
+    const a = ev.target.closest('a[data-folder]');
+    if (a) {
+      ev.preventDefault();
+      setFolder('d:' + a.dataset.folder);
+      return;
+    }
+    const b = ev.target.closest('button[data-act]');
+    if (b) {
+      if (b.dataset.act === 'play') playRecording(path);
+      else if (b.dataset.act === 'guac') downloadGuac([path]);
+      else if (b.dataset.act === 'mp4') exportRecordings([path]);
+      else if (b.dataset.act === 'del') deleteRecordings([path], false);
+      return;
+    }
+    if (ev.target.type === 'checkbox') {
+      selectRow(path, ev.target.checked, ev.shiftKey);
+      return;
+    }
+    if (ev.target.closest('.name')) playRecording(path);
+  });
+
+  $('rec-refresh').addEventListener('click', () => loadRecordings());
+  $('rec-more-btn').addEventListener('click', () => { recLimit += REC_PAGE; paintRecordings(); });
+  $('rec-dl-guac').addEventListener('click', () => downloadGuac(selectedPaths()));
+  $('rec-dl-mp4').addEventListener('click', () => exportRecordings(selectedPaths()));
+  $('rec-del').addEventListener('click', () => deleteRecordings(selectedPaths(), false));
+  $('rec-del-all').addEventListener('click', () => deleteRecordings(shown.map((e) => e.path), true));
+
+  // ------------------------------------------------ download, convert, delete
+
+  function fileURL(path, params) {
+    const q = new URLSearchParams({ path });
+    for (const k in params) q.set(k, params[k]);
+    return '/admin/recordings/file?' + q.toString();
+  }
+
+  function stamp() {
+    const d = new Date(), p = (n) => String(n).padStart(2, '0');
+    return '' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' +
+      p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+  }
+
+  // Downloads load in a hidden frame: the browser saves an attachment
+  // without leaving this page, and an error arrives as a page we can read.
+  function viaFrame(start) {
+    const frame = el('iframe');
+    frame.name = 'dl-' + stamp() + '-' + Math.random().toString(36).slice(2);
+    frame.hidden = true;
+    document.body.appendChild(frame);
+    frame.addEventListener('load', () => {
+      let text;
+      try {
+        const doc = frame.contentDocument;
+        if (!doc || doc.URL === 'about:blank') return;
+        text = ((doc.body && doc.body.textContent) || '').trim();
+      } catch (_) {
+        return;
+      }
+      let msg = text;
+      try { msg = JSON.parse(text).error || text; } catch (_) {}
+      setActionError('Download failed: ' + (msg || 'no reply'));
+      if (msg === 'unauthorized') poll();
+    });
+    start(frame);
+    setTimeout(() => frame.remove(), 120000);
+  }
+
+  // One recording comes as plain .guac; several as a zip of them.
+  function downloadGuac(paths) {
+    if (!paths.length) return;
+    setActionError('');
+    if (paths.length === 1) {
+      viaFrame((frame) => { frame.src = fileURL(paths[0], { format: 'guac', download: '1' }); });
+      return;
+    }
+    const form = $('dl-form');
+    form.replaceChildren();
+    const add = (name, value) => {
+      const i = el('input');
+      i.type = 'hidden';
+      i.name = name;
+      i.value = value;
+      form.appendChild(i);
+    };
+    add('csrf', csrf);
+    for (const p of paths) add('path', p);
+    viaFrame((frame) => { form.target = frame.name; form.submit(); });
+  }
+
+  function exportRecordings(paths) {
+    if (!paths.length) return;
+    if (player) player.pause();
+    const items = paths.map((p) => {
+      const e = recByPath.get(p) || { path: p, modified: new Date().toISOString() };
+      const m = e.meta || {};
+      return {
+        name: p,
+        source: { name: p, url: fileURL(p, { format: 'guac' }) },
+        width: m.width, height: m.height,
+        date: recStarted(e),
+      };
+    });
+    new P.ExportDialog(items, { zipName: 'guacweb-recordings-mp4-' + stamp() + '.zip' }).open();
+  }
+
+  async function deleteRecordings(paths, all) {
+    const busy = paths.filter(isActive);
+    const todo = paths.filter((p) => !isActive(p));
+    if (!todo.length) {
+      setActionError('Recordings still in progress cannot be deleted.');
+      return;
+    }
+    let what;
+    if (all) what = 'all ' + plural(todo.length, 'recording') + (filtering() ? ' that match the filter' : '');
+    else if (todo.length === 1) what = P.baseName(todo[0]);
+    else what = plural(todo.length, 'recording');
+    let msg = 'Delete ' + what + '? This cannot be undone.';
+    if (busy.length) msg += '\n\n' + plural(busy.length, 'recording') + ' still in progress will be kept.';
+    if (!confirm(msg)) return;
+    setActionError('');
+    try {
+      const res = await fetch('/admin/recordings/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+        body: JSON.stringify({ paths: todo }),
+      });
+      let body = {};
+      try { body = await res.json(); } catch (_) {}
+      if (res.status === 401) { poll(); return; }
+      if (!res.ok) throw new Error(body.error || 'server ' + res.status);
+      const gone = new Set(body.deleted || []);
+      if (gone.size) {
+        for (const p of gone) selected.delete(p);
+        recs = recs.filter((e) => !gone.has(e.path));
+        recByPath = new Map(recs.map((e) => [e.path, e]));
+        paintFolders();
+        paintRecordings();
+      }
+      const failed = Object.entries(body.failed || {});
+      if (failed.length) {
+        setActionError('Could not delete ' + plural(failed.length, 'recording') + ': ' +
+          failed.slice(0, 5).map(([p, why]) => p + ' (' + why + ')').join(', ') +
+          (failed.length > 5 ? ', and ' + (failed.length - 5) + ' more' : ''));
+      }
+    } catch (err) {
+      setActionError('Delete failed: ' + (err.message || err));
+    }
+    loadRecordings();
+  }
+
+  // ---------------------------------------------------------------- player
+
+  let player = null;
+  let playerOpen = false;
+  let playing = null;        // {path, entry, source} or {file, source}
+
+  function playRecording(path) {
+    openPlayer({ path, entry: recByPath.get(path), source: { name: path, url: fileURL(path, { format: 'guac' }) } });
+  }
+
+  function playLocal(file) {
+    openPlayer({ file, source: { name: file.name, blob: file } });
+  }
+
+  function openPlayer(item) {
+    closeFocus();
+    if (!player) player = new P.Player($('pov-stage'));
+    playing = item;
+    playerOpen = true;
+    $('pov').hidden = false;
+    $('dash').inert = true;
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    paintPlayer();
+    syncViewers();
+    player.load(item.source).catch((e) => console.error(e));
+  }
+
+  function closePlayer() {
+    if (!playerOpen) return;
+    playerOpen = false;
+    playing = null;
+    player.unload();
+    $('pov').hidden = true;
+    $('dash').inert = false;
+    syncViewers();
+  }
+
+  function paintPlayer() {
+    const it = playing;
+    const meta = [];
+    let proto = '', name;
+    if (it.file) {
+      name = it.file.name;
+      meta.push('Local file', P.fmtBytes(it.file.size));
+    } else {
+      const e = it.entry || { path: it.path, modified: new Date().toISOString() };
+      const m = e.meta;
+      const d = m ? describe(m) : null;
+      proto = (m && m.protocol) || '';
+      name = (d && d.name) || P.baseName(it.path);
+      if (m && m.title && d.target) meta.push(d.target);
+      if (m && m.client) meta.push('from ' + m.client);
+      meta.push(fmtDateTime(recStarted(e)));
+      meta.push(it.path);
+    }
+    $('pov-proto').textContent = proto;
+    $('pov-name').textContent = name;
+    $('pov-meta').textContent = meta.join(' · ');
+    $('pov-meta').title = $('pov-meta').textContent;
+    $('pov-rec').hidden = !(it.entry && it.entry.active);
+    $('pov-guac').hidden = !!it.file;
+  }
+
+  $('pov-close').addEventListener('click', closePlayer);
+  $('pov-guac').addEventListener('click', () => { if (playing && playing.path) downloadGuac([playing.path]); });
+  $('pov-mp4').addEventListener('click', () => {
+    if (!playing) return;
+    if (!playing.file) { exportRecordings([playing.path]); return; }
+    player.pause();
+    new P.ExportDialog([{ name: playing.file.name, source: playing.source,
+                          date: new Date(playing.file.lastModified) }]).open();
+  });
+
+  $('rec-open').addEventListener('click', () => $('rec-file').click());
+  $('rec-file').addEventListener('change', () => {
+    const f = $('rec-file').files[0];
+    $('rec-file').value = '';
+    if (f) playLocal(f);
+  });
+
+  // Drop a .guac anywhere to play it.
+  let dragDepth = 0;
+  const hasFiles = (e) => !!e.dataTransfer && Array.prototype.includes.call(e.dataTransfer.types || [], 'Files');
+  document.addEventListener('dragenter', (e) => {
+    if (!signedIn || !hasFiles(e)) return;
+    e.preventDefault();
+    if (dragDepth++ === 0) document.body.classList.add('over');
+  });
+  document.addEventListener('dragleave', (e) => {
+    if (!signedIn || !hasFiles(e)) return;
+    if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('over'); }
+  });
+  document.addEventListener('dragover', (e) => { if (signedIn && hasFiles(e)) e.preventDefault(); });
+  document.addEventListener('drop', (e) => {
+    if (!signedIn || !hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    document.body.classList.remove('over');
+    const f = e.dataTransfer.files[0];
+    if (f && !document.querySelector('.gp-modal-back')) playLocal(f);
+  });
+
+  // ------------------------------------------------------------- keyboard
+
+  document.addEventListener('keydown', (e) => {
+    if (document.querySelector('.gp-modal-back')) return; // the MP4 dialog has the keys
+    if (playerOpen) {
+      if (e.key === 'Escape') { e.preventDefault(); closePlayer(); }
+      else player.handleKey(e);
+      return;
+    }
+    if (e.key === 'Escape') closeFocus();
+  });
 
   window.addEventListener('beforeunload', () => {
     for (const t of tiles.values()) disconnectTile(t);

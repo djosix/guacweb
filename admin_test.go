@@ -297,7 +297,7 @@ func adminLogin(t *testing.T, srv *httptest.Server, proof string) (*http.Respons
 
 func TestAdminLoginHTTP(t *testing.T) {
 	secret := []byte(testSecret)
-	srv := httptest.NewServer(newMux(fstest.MapFS{}, time.Now(), secret, "127.0.0.1:1"))
+	srv := httptest.NewServer(newMux(fstest.MapFS{}, time.Now(), secret, "127.0.0.1:1", testRecordings(t, nil)))
 	defer srv.Close()
 
 	// The page itself needs no session.
@@ -399,7 +399,7 @@ func TestAdminLoginHTTP(t *testing.T) {
 func TestAdminWatchSession(t *testing.T) {
 	secret := []byte(testSecret)
 	g := newFakeGuacd(t)
-	srv := httptest.NewServer(newMux(fstest.MapFS{}, time.Now(), secret, g.ln.Addr().String()))
+	srv := httptest.NewServer(newMux(fstest.MapFS{}, time.Now(), secret, g.ln.Addr().String(), testRecordings(t, nil)))
 	defer srv.Close()
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
 
@@ -559,7 +559,7 @@ func TestAdminWatchSession(t *testing.T) {
 func TestOwnerInputForwarded(t *testing.T) {
 	secret := []byte("s")
 	g := newFakeGuacd(t)
-	srv := httptest.NewServer(newMux(fstest.MapFS{}, time.Now(), secret, g.ln.Addr().String()))
+	srv := httptest.NewServer(newMux(fstest.MapFS{}, time.Now(), secret, g.ln.Addr().String(), testRecordings(t, nil)))
 	defer srv.Close()
 	tok := signToken(TokenPayload{Protocol: "ssh", Parameters: map[string]string{"hostname": "h"}}, secret)
 	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/websocket-tunnel?token="+tok, nil)

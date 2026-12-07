@@ -46,6 +46,8 @@ docker compose --profile rdp up        # …plus an RDP (xrdp) test target
 
 Default secret in compose is `18526c3504629cad83b6c247a40e93f9`. Override with `GUACWEB_SECRET=… docker compose up`.
 
+Session recordings, once turned on in `/admin` or with `GUACWEB_RECORDING` in `compose.yaml`, go to `./videos`.
+
 In the `/connect` form, the test targets take these settings:
 
 | Profile | Hostname | Port | Username / password | Notes |
@@ -81,6 +83,10 @@ There is no database, no user store, no session store. The token *is* the sessio
 | `GUACWEB_TLS_CERT` | *(optional)* | Path to PEM cert file. If empty, a self-signed cert is generated under `GUACWEB_TLS_DIR`. |
 | `GUACWEB_TLS_KEY` | *(optional)* | Path to PEM key file. If empty, a self-signed key is generated under `GUACWEB_TLS_DIR`. |
 | `GUACWEB_TLS_DIR` | `/tmp/guacweb-tls` | Directory for the auto-generated self-signed cert/key. Reused across restarts if still valid. |
+| `GUACWEB_RECORDING` | *(unset: off)* | `on` or `off` (also `1`/`0`, `true`/`false`, `yes`/`no`): whether sessions are [recorded](#session-recording) by default. An admin can override it in `/admin`. |
+| `GUACWEB_RECORDING_DIR` | `./videos` | Where recordings go, relative to the working directory (`/` in the image, so `/videos`). Read recursively: recordings in subfolders are listed too. |
+| `GUACWEB_RECORDING_MAX_SIZE` | `10GiB` | When recordings under the directory pass this size, the oldest are deleted. Takes `500M`, `10GiB`, `1T` or plain bytes (powers of 1024). `0` means no limit. |
+| `TZ` | *(system; UTC in the image)* | Time zone of recording file names, e.g. `Asia/Taipei`. The binary carries its own time zone data. |
 
 ## Token format
 
@@ -246,7 +252,7 @@ Note: `/connect` requires a secure context for `crypto.subtle` — use HTTPS in 
 
 ## Admin console (`/admin`)
 
-`/admin` shows every open session as a live, read-only thumbnail. Click one to watch it full-window. Anyone who knows `GUACWEB_SECRET` can sign in.
+`/admin` shows every open session as a live, read-only thumbnail. Click one to watch it full-window. Its **Recordings** tab plays, downloads, converts and deletes [session recordings](#session-recording). Anyone who knows `GUACWEB_SECRET` can sign in.
 
 ### Signing in
 
@@ -310,12 +316,110 @@ Endpoints, for scripting:
 | --- | --- | --- |
 | `POST /admin/login` | body `{"login": "<proof>"}` | Sets the session cookie and returns `{"exp": <unix>}`. Failures return `{"error", "now"}`, where `error` is `malformed`, `bad signature`, `expired` or `already used`. |
 | `POST /admin/logout` | | Clears the cookie. |
-| `GET /admin/sessions` | cookie | `{"sessions", "exp", "csrf"}`. Each session has `id`, `protocol`, `title`, `hostname`, `port`, `username`, `client`, `started`, `viewers`. Never passwords. |
+| `GET /admin/sessions` | cookie | `{"sessions", "exp", "csrf", "recording"}`. Each session has `id`, `protocol`, `title`, `hostname`, `port`, `username`, `client`, `started`, `viewers`, and `recording` (its recording's path) while it is recorded. Never passwords. `recording` is the [recording settings](#endpoints). |
 | `GET /admin/websocket-tunnel?id=…&csrf=…` | cookie and `csrf` | Read-only Guacamole WebSocket tunnel to one session. `csrf` comes from `/admin/sessions`: other origins on the same site (another port or subdomain) get the cookie sent along but cannot read it. |
 
 Note: for RDP and VNC, guacd paces each connection to its slowest user, and a viewer counts as a user. An admin on a slow link, or a browser overloaded by many live thumbnails, slows down the screens it is watching. The console stops watching while its tab is hidden for the same reason.
 
 The user being watched gets no notice from `guacweb`.
+
+## Session recording
+
+`guacweb` can record what every session shows. It is off unless `GUACWEB_RECORDING=on` or an admin turns it on:
+
+```bash
+docker run -d --name guacweb --network guac \
+    -p 8080:8080 \
+    -e GUACWEB_GUACD=guacd:4822 \
+    -e GUACWEB_SECRET=18526c3504629cad83b6c247a40e93f9 \
+    -e GUACWEB_RECORDING=on \
+    -e GUACWEB_RECORDING_DIR=/videos \
+    -e TZ=Asia/Taipei \
+    -v "$PWD/videos:/videos" \
+    djosix/guacweb:latest
+```
+
+### On or off
+
+`/admin` → **Recordings** → *Record new sessions*:
+
+- **Default** follows `GUACWEB_RECORDING`, or is off when it is unset.
+- **On** and **Off** override it.
+
+The choice is saved in `.guacweb-recording.json` in the recording directory, so it outlives restarts; pick **Default** to follow the variable again. It applies to sessions that start afterwards: a session is recorded from its start or not at all. A REC chip in the console's header says whether new sessions are recorded, and a REC badge marks each live session being recorded.
+
+### What a recording is
+
+A recording is the session's Guacamole protocol stream, the format guacd itself writes with `recording-path`, gzipped as it is written. `guacweb` already relays everything guacd sends to the browser, so it only copies the drawing instructions to a file: nothing is decoded or encoded on the server.
+
+- Recorded: everything drawn on the screen, and the user's mouse pointer.
+- Not recorded: keystrokes, clipboard, audio, file transfers. Watching admins are not recorded either.
+- Each recording `X.guac.gz` has a sidecar `X.guac.gz.json` with the session ID, protocol, title, host, port and username, the client address, start and end time, and screen size. Never passwords.
+- Files are created with mode `0600`, folders with `0700`.
+
+File names say when the session started, in local time with its UTC offset, and where it went:
+
+```
+20261207-153012+0800_rdp_alice@10.0.0.5_3389_3f9c2a1b.guac.gz
+<start>_<protocol>_<user>@<host>_<port>_<first 8 characters of the session ID in /admin>.guac.gz
+```
+
+### Storage and rotation
+
+- When recordings and their sidecars pass `GUACWEB_RECORDING_MAX_SIZE` (10 GiB by default), the least recently written recordings are deleted until they fit. Recordings in progress are never deleted.
+- Rotation covers every recording under the directory, in subfolders too, including recordings other tools put there. Keep what must not be rotated somewhere else, or set the limit to `0`.
+- It runs at startup, whenever a recording ends, and every 30 seconds while one is being written.
+
+### When something goes wrong
+
+- Recording never holds a session back. If the disk falls behind (256 batches waiting) or a write fails, that recording stops, is marked *Stopped early*, and the session carries on.
+- Recordings reach the disk every 2 seconds. A crash loses at most the last 2 seconds; what was written still plays, marked *Interrupted*. On SIGTERM or SIGINT, `guacweb` finishes open recordings, waiting up to 5 seconds, before it exits.
+- If recording is on at startup and the directory cannot be written, `guacweb` refuses to start.
+
+### Playing, downloading, deleting
+
+**Recordings** lists every `*.guac` and `*.guac.gz` under the recording directory, at any depth: `team1/xxx.guac` is listed as such. Hidden files and folders, and symlinks, are skipped.
+
+- **Filter** by folder (a folder includes its subfolders; click a folder in a recording's path to pick it), and by text across the path, protocol, host, user, title and client.
+- **Play**: play and pause, drag the seek bar, skip 10 seconds back or forward, play at 0.5× to 32×. Keys: <kbd>Space</kbd> or <kbd>K</kbd> play and pause, <kbd>←</kbd> <kbd>→</kbd> (or <kbd>J</kbd> <kbd>L</kbd>) skip 10 seconds, 60 with <kbd>Shift</kbd>, <kbd>Home</kbd> and <kbd>End</kbd> jump, <kbd>,</kbd> and <kbd>.</kbd> change speed. A recording in progress plays up to the moment it is opened.
+- **Download .guac**: one recording comes as a plain `.guac`; several come as one zip, folders kept.
+- **Download .mp4**: converted in the browser, see below; several come as one zip.
+- **Delete** one recording, the selected ones, or all that match the filter. Recordings in progress cannot be deleted.
+- **Play a local file**: open or drop a `.guac` or `.guac.gz`. It is read in the browser and never uploaded.
+
+`/player` is the same player as a page of its own. It needs no sign-in, because it only plays files the visitor opens from their own disk.
+
+### Converting to MP4
+
+The browser does the converting: it replays the recording off screen and encodes it with WebCodecs (`VideoEncoder`) as H.264, High, Main or Baseline profile, whichever it offers. The server only sends the recording. A frame is encoded only when the screen changed, at most at the chosen 5 to 30 fps, so idle time costs almost nothing and conversion runs much faster than real time. The whole video is kept in memory until it is saved. A browser without H.264 encoding in WebCodecs says so; download the `.guac` instead. Tested with Google Chrome 158.
+
+### Endpoints
+
+| Method and path | Auth | Description |
+| --- | --- | --- |
+| `GET /admin/recordings` | cookie | `{"recordings", "usage", "settings"}`. Each recording has `path` (relative, `/`-separated), `size`, `modified`, `active` while it is being written, and `meta` (its sidecar) if `guacweb` made it. `usage` counts the bytes of recordings and sidecars. |
+| `PUT /admin/recordings/settings` | cookie and `X-CSRF-Token` | Body `{"mode": "default"}`, `"on"` or `"off"`. Returns the settings: `enabled` (are new sessions recorded), `mode`, `default`, `env` (`GUACWEB_RECORDING` as `on` or `off`, if set), `dir`, `max_bytes`. |
+| `GET /admin/recordings/file?path=…` | cookie | One recording as stored. With `format=guac`, as plain `.guac`: finished recordings are then sent gzipped with `Content-Encoding: gzip`, for the browser to inflate, and `X-Guacweb-Length` gives the plain length. `download=1` makes it an attachment. |
+| `POST /admin/recordings/download` | cookie and form field `csrf` | Form fields `path`, repeated: one zip of plain `.guac` files, folders kept. |
+| `POST /admin/recordings/delete` | cookie and `X-CSRF-Token` | Body `{"paths": [...]}`. Returns `{"deleted": [...], "failed": {"<path>": "<reason>"}}`. |
+
+The CSRF token is `csrf` from `/admin/sessions`.
+
+### Overhead
+
+Recording costs one gzip write, at gzip's fastest level, per batch guacd sends, plus a 64 KiB buffer and up to 256 queued batches per recording. How much depends on how much the screen changes. Two 60-second VNC sessions at 1280×800, measured on one machine:
+
+| Session | Plain `.guac` | Recording (`.guac.gz`) | `guacweb` CPU, not recording → recording |
+| --- | --- | --- | --- |
+| Terminal printing 30 lines 4 times a second | 0.3 MiB | 0.16 MiB | 0.22 s → 0.39 s |
+| Full-screen random text scrolling nonstop | 321 MiB | 233 to 241 MiB | 8.6 s → 10.4 s |
+
+- Ordinary work (terminals, documents, forms) records at a few MiB to tens of MiB an hour. A screen that changes all the time records at up to gigabytes an hour; size `GUACWEB_RECORDING_MAX_SIZE` for the busiest sessions you expect.
+- Screens arrive as PNG, JPEG or WebP images that are already compressed, so gzip mostly saves the base64 overhead on busy screens. Its default level made the terminal recording 11% smaller than the fastest level for 2.5 times the CPU, and the busy one 0.4% smaller for 6.7 times the CPU.
+- As 10 fps MP4s, the busy recording came to 93 MiB and the terminal one to 1.4 MiB: MP4 pays off for busy screens, `.guac.gz` for quiet ones. Chrome converted them at 3 and 35 times real speed, and loaded the busy one into the player in 1.5 seconds.
+- The Recordings tab reads the whole directory tree whenever it refreshes, every 10 seconds while it is open. Tens of thousands of files make that slow.
+
+Recordings show everything on the screen, which can include personal data and whatever users type that appears on it. `guacweb` does not tell users they are recorded: check what notice or consent your organization requires.
 
 ## Build and Push
 

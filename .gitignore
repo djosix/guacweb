@@ -1,6 +1,9 @@
 # Built binary
 /guacweb
 
+# Session recordings (GUACWEB_RECORDING_DIR's default)
+/videos/
+
 # Go test/coverage artifacts
 *.test
 *.out

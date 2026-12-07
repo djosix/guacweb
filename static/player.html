@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>guacweb · player</title>
+<link rel="stylesheet" href="player.css">
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; background: #111; color: #eee;
+               font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header { flex: none; display: flex; align-items: center; gap: 12px; padding: 10px 16px;
+           border-bottom: 1px solid #222; }
+  header h1 { margin: 0; font-size: 15px; }
+  #name { flex: 1; min-width: 0; overflow: hidden; color: #888; font-size: 13px;
+          text-overflow: ellipsis; white-space: nowrap; }
+  button { padding: 8px 14px; border: 0; border-radius: 4px; background: #2563eb; color: #fff;
+           font: 600 13px system-ui, -apple-system, "Segoe UI", sans-serif; cursor: pointer; }
+  button:hover:not(:disabled) { background: #1d4ed8; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.ghost { border: 1px solid #333; background: transparent; color: #bbb; font-weight: 500; }
+  button.ghost:hover { background: #1a1a1a; color: #eee; }
+  main { position: relative; flex: 1; min-height: 0; }
+  #drop { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
+          justify-content: center; gap: 8px; padding: 16px; color: #888; text-align: center; }
+  #drop strong { color: #ccc; font-size: 15px; }
+  body.over #drop, body.over main { background: #16213a; }
+  #stage { position: absolute; inset: 0; }
+  .err { margin-top: 8px; color: #fbb; }
+</style>
+<script src="vendor/guacamole-common-js/guacamole-common.min.js"></script>
+<script src="player.js"></script>
+</head>
+<body>
+<header>
+  <h1>guacweb player</h1>
+  <span id="name"></span>
+  <input type="file" id="file" accept=".guac,.gz,application/gzip" hidden>
+  <button class="ghost" id="open" type="button">Open .guac…</button>
+  <button id="export" type="button" disabled>Convert to MP4</button>
+</header>
+<main>
+  <div id="drop">
+    <strong>Drop a .guac or .guac.gz recording here</strong>
+    <span>or use Open. The file is read by this browser; nothing is uploaded.</span>
+    <span class="err" id="err" hidden></span>
+  </div>
+  <div id="stage" hidden></div>
+</main>
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const P = window.guacwebPlayer;
+  let player = null;
+  let current = null;
+
+  async function open(file) {
+    if (!file) return;
+    $('err').hidden = true;
+    $('drop').hidden = true;
+    $('stage').hidden = false;
+    if (!player) player = new P.Player($('stage'));
+    current = { name: file.name, blob: file };
+    $('name').textContent = file.name + ' · ' + P.fmtBytes(file.size);
+    $('export').disabled = true;
+    try {
+      await player.load(current);
+      $('export').disabled = !player.ready();
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  $('open').addEventListener('click', () => $('file').click());
+  $('file').addEventListener('change', () => { open($('file').files[0]); $('file').value = ''; });
+  $('export').addEventListener('click', () => {
+    if (!current) return;
+    if (player) player.pause();
+    new P.ExportDialog([{ name: current.name, source: current, date: new Date(current.blob.lastModified) }]).open();
+  });
+
+  // Drop a file anywhere on the page.
+  let depth = 0;
+  document.addEventListener('dragenter', (e) => { e.preventDefault(); depth++; document.body.classList.add('over'); });
+  document.addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; document.body.classList.remove('over'); } });
+  document.addEventListener('dragover', (e) => e.preventDefault());
+  document.addEventListener('drop', (e) => {
+    e.preventDefault();
+    depth = 0;
+    document.body.classList.remove('over');
+    const f = e.dataTransfer && e.dataTransfer.files[0];
+    if (f) open(f);
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (player && !document.querySelector('.gp-modal-back')) player.handleKey(e);
+  });
+})();
+</script>
+</body>
+</html>

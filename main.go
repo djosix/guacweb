@@ -25,12 +25,16 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
+	_ "time/tzdata" // so TZ works in the scratch image: recordings are named in local time
 	"unicode/utf16"
 
 	"github.com/gorilla/websocket"
@@ -255,7 +259,7 @@ func clientInfoFromQuery(q url.Values) clientInfo {
 	}
 }
 
-func tunnelHandler(secret []byte, guacdAddr string, reg *sessionRegistry) http.HandlerFunc {
+func tunnelHandler(secret []byte, guacdAddr string, reg *sessionRegistry, recs *recordingStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		tok := q.Get("token")
@@ -273,19 +277,40 @@ func tunnelHandler(secret []byte, guacdAddr string, reg *sessionRegistry) http.H
 			client = h
 		}
 		// Register the session with the admin console once guacd says it is
-		// up; unregister when the tunnel closes.
-		onReady := func(guacdID string) func() {
-			id := reg.add(&liveSession{
+		// up, and record it if recording is on; undo both when the tunnel
+		// closes.
+		onReady := func(guacdID string) (func(), *recording) {
+			started := time.Now()
+			s := &liveSession{
 				Protocol: payload.Protocol,
 				Title:    payload.Title,
 				Hostname: payload.Parameters["hostname"],
 				Port:     payload.Parameters["port"],
 				Username: payload.Parameters["username"],
 				Client:   client,
-				Started:  time.Now().UTC(),
+				Started:  started.UTC(),
 				guacdID:  guacdID,
+			}
+			id := reg.add(s)
+			rec := recs.start(recordingMeta{
+				Session:  id,
+				Protocol: s.Protocol,
+				Title:    s.Title,
+				Hostname: s.Hostname,
+				Port:     s.Port,
+				Username: s.Username,
+				Client:   client,
+				Started:  started,
 			})
-			return func() { reg.remove(id) }
+			if rec != nil {
+				reg.setRecording(id, rec.rel)
+			}
+			return func() {
+				if rec != nil {
+					rec.close()
+				}
+				reg.remove(id)
+			}, rec
 		}
 		serveTunnel(w, r, guacdAddr, payload, clientInfoFromQuery(q),
 			tunnelOptions{label: payload.Protocol, onReady: onReady})
@@ -297,7 +322,8 @@ type tunnelOptions struct {
 	label string
 	// onReady, if set, is called once with guacd's connection ID when guacd
 	// sends `ready`. The returned func, if any, runs when the tunnel closes.
-	onReady func(guacdID string) func()
+	// If it returns a recording, the rest of the session is recorded to it.
+	onReady func(guacdID string) (cleanup func(), rec *recording)
 	// readOnly drops every browser→guacd instruction except the bookkeeping a
 	// passive viewer needs (see viewerOpcodes). guacd already ignores input
 	// from a read-only user; this keeps it from ever reaching guacd.
@@ -358,6 +384,10 @@ func serveTunnel(w http.ResponseWriter, r *http.Request, guacdAddr string, p *To
 		})
 	}
 
+	// The owner's input goroutine reads the recording, which the output
+	// goroutine sets when guacd is ready.
+	var recPtr atomic.Pointer[recording]
+
 	if opt.stop != nil {
 		go func() {
 			select {
@@ -383,34 +413,56 @@ func serveTunnel(w http.ResponseWriter, r *http.Request, guacdAddr string, p *To
 			}
 		}()
 		readySeen := opt.onReady == nil
-		inspect := func(inst []string) {
-			if !readySeen && len(inst) >= 2 && inst[0] == "ready" {
-				readySeen = true
-				cleanup = opt.onReady(inst[1])
-			}
-		}
+		var rec *recording
 		const maxBatch = 32 * 1024
 		buf := bytes.NewBuffer(make([]byte, 0, maxBatch))
+		// The batch's instructions, for the recording: parsed, and encoded
+		// exactly as sent, so recording re-encodes nothing.
+		var recInsts [][]string
+		var recEncs [][]byte
+		add := func(inst []string) {
+			if !readySeen && len(inst) >= 2 && inst[0] == "ready" {
+				readySeen = true
+				cleanup, rec = opt.onReady(inst[1])
+				if rec != nil {
+					recPtr.Store(rec)
+				}
+			}
+			enc := encodeInstruction(inst...)
+			buf.Write(enc)
+			if rec != nil {
+				recInsts = append(recInsts, inst)
+				recEncs = append(recEncs, enc)
+			}
+		}
+		send := func() error {
+			if len(recInsts) > 0 {
+				rec.output(recInsts, recEncs)
+				clear(recInsts)
+				clear(recEncs)
+				recInsts, recEncs = recInsts[:0], recEncs[:0]
+			}
+			err := writeText(buf.Bytes())
+			buf.Reset()
+			return err
+		}
 		for {
 			inst, err := readInstruction(grw.Reader)
 			if err != nil {
 				return
 			}
-			inspect(inst)
-			buf.Write(encodeInstruction(inst...))
+			add(inst)
 			for grw.Reader.Buffered() > 0 && buf.Len() < maxBatch {
 				inst, err := readInstruction(grw.Reader)
 				if err != nil {
-					_ = writeText(buf.Bytes())
+					_ = send()
 					return
 				}
-				inspect(inst)
-				buf.Write(encodeInstruction(inst...))
+				add(inst)
 			}
-			if err := writeText(buf.Bytes()); err != nil {
+			if err := send(); err != nil {
 				return
 			}
-			buf.Reset()
 		}
 	}()
 
@@ -429,6 +481,9 @@ func serveTunnel(w http.ResponseWriter, r *http.Request, guacdAddr string, p *To
 				if len(data) == 0 {
 					continue
 				}
+			}
+			if rec := recPtr.Load(); rec != nil {
+				rec.input(data)
 			}
 			if _, err := guacd.Write(data); err != nil {
 				return
@@ -607,16 +662,24 @@ func staticHandler(fsys fs.FS, modtime time.Time) http.Handler {
 	})
 }
 
-func newMux(sub fs.FS, modtime time.Time, secret []byte, guacdAddr string) *http.ServeMux {
+func newMux(sub fs.FS, modtime time.Time, secret []byte, guacdAddr string, recs *recordingStore) *http.ServeMux {
 	mux := http.NewServeMux()
 	reg := newSessionRegistry()
-	registerAdmin(mux, newAdminAuth(secret), reg, guacdAddr, modtime)
-	mux.Handle("/websocket-tunnel", tunnelHandler(secret, guacdAddr, reg))
+	registerAdmin(mux, newAdminAuth(secret), reg, recs, guacdAddr, modtime)
+	mux.Handle("/websocket-tunnel", tunnelHandler(secret, guacdAddr, reg, recs))
 	mux.Handle("/connect", connectHandler(sub, modtime, secret))
+	static := staticHandler(sub, modtime)
+	// The .guac player plays files from the visitor's own disk; it never
+	// touches the server's recordings, so it needs no sign-in.
+	mux.HandleFunc("GET /player", func(w http.ResponseWriter, r *http.Request) {
+		r2 := r.Clone(r.Context())
+		r2.URL.Path = "/player.html"
+		static.ServeHTTP(w, r2)
+	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("ok"))
 	})
-	mux.Handle("/", staticHandler(sub, modtime))
+	mux.Handle("/", static)
 	return mux
 }
 
@@ -649,11 +712,37 @@ func runServe() {
 		log.Printf("using self-signed cert at %s (browser will warn)", filepath.Dir(c))
 	}
 
+	recCfg, err := recordingConfigFromEnv()
+	if err != nil {
+		log.Fatal(err)
+	}
+	recs, err := newRecordingStore(recCfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	st := recs.settings()
+	limit := "no limit"
+	if st.MaxBytes > 0 {
+		limit = formatBytes(st.MaxBytes) + " max"
+	}
+	log.Printf("recording new sessions: %v (mode %s), into %s (%s)", st.Enabled, st.Mode, st.Dir, limit)
+	recs.kickRotate()
+	// Finish recordings in progress on shutdown, so they end with a valid
+	// gzip trailer and sidecar instead of being cut off.
+	go func() {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+		s := <-sig
+		log.Printf("%v: finishing recordings", s)
+		recs.closeAll(5 * time.Second)
+		os.Exit(0)
+	}()
+
 	sub, err := fs.Sub(staticFS, "static")
 	if err != nil {
 		log.Fatal(err)
 	}
-	mux := newMux(sub, binaryModtime(), []byte(secret), guacdAddr)
+	mux := newMux(sub, binaryModtime(), []byte(secret), guacdAddr, recs)
 
 	if tlsOn {
 		log.Printf("guacweb listening on %s (https), guacd=%s", listen, guacdAddr)

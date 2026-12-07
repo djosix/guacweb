@@ -12,9 +12,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
+	"mime"
 	"net/http"
 	"os"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,6 +48,9 @@ type liveSession struct {
 	Client   string    `json:"client"`
 	Started  time.Time `json:"started"`
 	Viewers  int       `json:"viewers"`
+	// Recording is the session's recording, relative to the recording
+	// directory, if it is being recorded.
+	Recording string `json:"recording,omitempty"`
 
 	// guacdID is guacd's connection ID ("$uuid"). Anyone who can reach guacd
 	// can join with it, read-write, so it never leaves the server: admins
@@ -79,6 +85,15 @@ func (r *sessionRegistry) add(s *liveSession) string {
 	r.mu.Unlock()
 	log.Printf("session %s opened (%s %s:%s from %s)", s.ID, s.Protocol, s.Hostname, s.Port, s.Client)
 	return s.ID
+}
+
+// setRecording notes the file a session is being recorded to.
+func (r *sessionRegistry) setRecording(id, rel string) {
+	r.mu.Lock()
+	if s, ok := r.sessions[id]; ok {
+		s.Recording = rel
+	}
+	r.mu.Unlock()
 }
 
 // remove unregisters a session and closes every viewer watching it.
@@ -279,6 +294,24 @@ func (a *adminAuth) csrf(session string) string {
 	return hex.EncodeToString(a.sign("csrf", session))
 }
 
+// csrfHeader carries the csrf token on admin requests that change state.
+// Browsers only let other origins send it after a CORS preflight, which
+// guacweb never grants.
+const csrfHeader = "X-CSRF-Token"
+
+func (a *adminAuth) checkCSRF(session, token string) bool {
+	return token != "" && hmac.Equal([]byte(token), []byte(a.csrf(session)))
+}
+
+// requireAdmin returns the request's admin session, or answers 401.
+func (a *adminAuth) requireAdmin(w http.ResponseWriter, r *http.Request) (string, bool) {
+	sess, _, ok := a.session(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized", "now": a.now().Unix()})
+	}
+	return sess, ok
+}
+
 func isHTTPS(r *http.Request) bool {
 	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
@@ -309,7 +342,9 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 //	POST /admin/logout             clears the cookie
 //	GET  /admin/sessions           open sessions, plus the csrf token for viewing
 //	GET  /admin/websocket-tunnel   read-only view of one session (?id=&csrf=)
-func registerAdmin(mux *http.ServeMux, auth *adminAuth, reg *sessionRegistry, guacdAddr string, modtime time.Time) {
+//
+// and the recordings (see registerRecordingAdmin).
+func registerAdmin(mux *http.ServeMux, auth *adminAuth, reg *sessionRegistry, recs *recordingStore, guacdAddr string, modtime time.Time) {
 	mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -352,9 +387,10 @@ func registerAdmin(mux *http.ServeMux, auth *adminAuth, reg *sessionRegistry, gu
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"sessions": reg.list(),
-			"exp":      exp.Unix(),
-			"csrf":     auth.csrf(sess),
+			"sessions":  reg.list(),
+			"exp":       exp.Unix(),
+			"csrf":      auth.csrf(sess),
+			"recording": recs.settings(),
 		})
 	})
 
@@ -393,6 +429,217 @@ func registerAdmin(mux *http.ServeMux, auth *adminAuth, reg *sessionRegistry, gu
 			stop:     closed,
 		})
 	})
+
+	registerRecordingAdmin(mux, auth, recs)
+}
+
+// registerRecordingAdmin mounts the recordings:
+//
+//	GET  /admin/recordings            every recording, storage use and settings
+//	PUT  /admin/recordings/settings   {"mode": "default"|"on"|"off"}
+//	GET  /admin/recordings/file       one recording (?path=), as stored, or as
+//	                                  plain .guac with format=guac
+//	POST /admin/recordings/download   form: csrf, path... → zip of plain .guac
+//	POST /admin/recordings/delete     {"paths": [...]}
+//
+// PUT and the delete POST need the csrf token in the X-CSRF-Token header.
+func registerRecordingAdmin(mux *http.ServeMux, auth *adminAuth, recs *recordingStore) {
+	mux.HandleFunc("GET /admin/recordings", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := auth.requireAdmin(w, r); !ok {
+			return
+		}
+		entries, usage := recs.list()
+		if entries == nil {
+			entries = []recordingEntry{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"recordings": entries,
+			"usage":      usage,
+			"settings":   recs.settings(),
+		})
+	})
+
+	mux.HandleFunc("PUT /admin/recordings/settings", func(w http.ResponseWriter, r *http.Request) {
+		sess, ok := auth.requireAdmin(w, r)
+		if !ok {
+			return
+		}
+		if !auth.checkCSRF(sess, r.Header.Get(csrfHeader)) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "bad csrf token"})
+			return
+		}
+		var req struct {
+			Mode string `json:"mode"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad json"})
+			return
+		}
+		st, err := recs.setMode(req.Mode)
+		if err != nil {
+			code := http.StatusInternalServerError
+			if errors.Is(err, errBadRecordingMode) {
+				code = http.StatusBadRequest
+			}
+			writeJSON(w, code, map[string]any{"error": err.Error()})
+			return
+		}
+		log.Printf("admin %s set recording to %s (recording new sessions: %v)", r.RemoteAddr, st.Mode, st.Enabled)
+		writeJSON(w, http.StatusOK, st)
+	})
+
+	mux.HandleFunc("GET /admin/recordings/file", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := auth.requireAdmin(w, r); !ok {
+			return
+		}
+		q := r.URL.Query()
+		rel, full, err := recs.resolve(q.Get("path"))
+		if err != nil {
+			recordingPathError(w, err)
+			return
+		}
+		f, err := os.Open(full)
+		if err != nil {
+			recordingPathError(w, err)
+			return
+		}
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil {
+			recordingPathError(w, err)
+			return
+		}
+		gz := strings.HasSuffix(rel, ".gz")
+		plain := gz && q.Get("format") == "guac"
+		disposition := "inline"
+		if q.Get("download") != "" {
+			disposition = "attachment"
+		}
+		h := w.Header()
+		h.Set("Cache-Control", "no-store")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Content-Disposition", mime.FormatMediaType(disposition,
+			map[string]string{"filename": recordingDownloadName(rel, plain)}))
+		if plain {
+			h.Set("Content-Type", "application/octet-stream")
+			complete := recs.gzipComplete(rel)
+			if complete {
+				// The gzip trailer's length, mod 4 GiB, for progress bars.
+				if n, err := gzipISize(f, fi.Size()); err == nil {
+					h.Set("X-Guacweb-Length", strconv.FormatUint(uint64(n), 10))
+				}
+			}
+			// A finished recording goes out as stored, for the browser to
+			// inflate: no work here and a third of the bytes. Downloads are
+			// inflated here instead, so every browser saves plain .guac.
+			if complete && disposition == "inline" && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+				h.Set("Content-Encoding", "gzip")
+				h.Set("Vary", "Accept-Encoding")
+				http.ServeContent(w, r, "", fi.ModTime(), f)
+				return
+			}
+			if err := copyGunzip(w, f); err != nil {
+				log.Printf("send recording %s: %v", rel, err)
+			}
+			return
+		}
+		if gz {
+			h.Set("Content-Type", "application/gzip")
+		} else {
+			h.Set("Content-Type", "application/octet-stream")
+		}
+		http.ServeContent(w, r, path.Base(rel), fi.ModTime(), f)
+	})
+
+	// A form POST, so the browser streams the zip straight to disk.
+	mux.HandleFunc("POST /admin/recordings/download", func(w http.ResponseWriter, r *http.Request) {
+		sess, ok := auth.requireAdmin(w, r)
+		if !ok {
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
+		if err := r.ParseForm(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad form"})
+			return
+		}
+		if !auth.checkCSRF(sess, r.PostForm.Get("csrf")) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "bad csrf token"})
+			return
+		}
+		var rels, fulls []string
+		seen := map[string]bool{}
+		for _, p := range r.PostForm["path"] {
+			rel, full, err := recs.resolve(p)
+			if err != nil {
+				recordingPathError(w, err)
+				return
+			}
+			if !seen[rel] {
+				seen[rel] = true
+				rels = append(rels, rel)
+				fulls = append(fulls, full)
+			}
+		}
+		if len(rels) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "no recordings"})
+			return
+		}
+		h := w.Header()
+		h.Set("Cache-Control", "no-store")
+		h.Set("Content-Type", "application/zip")
+		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{
+			"filename": "guacweb-recordings-" + time.Now().Format("20060102-150405") + ".zip",
+		}))
+		if err := writeRecordingsZip(w, rels, fulls); err != nil {
+			log.Printf("recordings zip: %v", err)
+		}
+	})
+
+	mux.HandleFunc("POST /admin/recordings/delete", func(w http.ResponseWriter, r *http.Request) {
+		sess, ok := auth.requireAdmin(w, r)
+		if !ok {
+			return
+		}
+		if !auth.checkCSRF(sess, r.Header.Get(csrfHeader)) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "bad csrf token"})
+			return
+		}
+		var req struct {
+			Paths []string `json:"paths"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad json"})
+			return
+		}
+		deleted := []string{}
+		failed := map[string]string{}
+		for _, p := range req.Paths {
+			if err := recs.remove(p); err != nil {
+				if errors.Is(err, fs.ErrNotExist) {
+					err = errors.New("not found")
+				}
+				failed[p] = err.Error()
+				continue
+			}
+			deleted = append(deleted, p)
+		}
+		if len(deleted) > 0 {
+			log.Printf("admin %s deleted %d recording(s)", r.RemoteAddr, len(deleted))
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted, "failed": failed})
+	})
+}
+
+func recordingPathError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "no such recording"})
+	case errors.Is(err, errBadRecordingPath):
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+	default:
+		log.Printf("recording: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "cannot read recording"})
+	}
 }
 
 func runAdminLogin(args []string) {
