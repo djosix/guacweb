@@ -66,7 +66,7 @@ type fakeConn struct {
 	insts    chan []string
 }
 
-var fakeArgs = []string{"VERSION_1_5_0", "hostname", "port", "read-only"}
+var fakeArgs = []string{"VERSION_1_5_0", "hostname", "port", "read-only", "color-scheme"}
 
 func newFakeGuacd(t *testing.T) *fakeGuacd {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -521,7 +521,7 @@ func TestAdminWatchSession(t *testing.T) {
 	if vc.selected != "$conn-1" {
 		t.Fatalf("viewer selected %q, want $conn-1", vc.selected)
 	}
-	wantConnect := []string{"", "", "", "true"} // VERSION_1_5_0, hostname, port, read-only
+	wantConnect := []string{"", "", "", "true", ""} // VERSION_1_5_0, hostname, port, read-only, color-scheme
 	if !reflect.DeepEqual(vc.connect, wantConnect) {
 		t.Fatalf("viewer connect = %q, want %q", vc.connect, wantConnect)
 	}
@@ -593,5 +593,88 @@ func TestOwnerInputForwarded(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("owner key never reached guacd")
+	}
+}
+
+// The session page may start a terminal with the colors its user picked: a
+// color-scheme on the tunnel replaces the token's, up to maxColorScheme bytes.
+// Neither a viewer's nor a read-only session's reaches guacd.
+func TestColorSchemeFromPage(t *testing.T) {
+	secret := []byte("s")
+	g := newFakeGuacd(t)
+	srv := httptest.NewServer(newMux(fstest.MapFS{}, time.Now(), secret, g.ln.Addr().String(), testRecordings(t, nil)))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	tok := signToken(TokenPayload{Protocol: "ssh", Parameters: map[string]string{
+		"hostname": "h", "color-scheme": "green-black"}}, secret)
+	open := func(query string) *websocket.Conn {
+		ws, _, err := websocket.DefaultDialer.Dial(wsURL+"/websocket-tunnel?token="+tok+query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readUntil(t, ws, "ready")
+		return ws
+	}
+
+	// Without one, the token's. A viewer asking for one changes nothing.
+	owner := open("")
+	defer owner.Close()
+	if got := g.conn(t, 0).connect[4]; got != "green-black" {
+		t.Fatalf("guacd got color-scheme %q, want the token's", got)
+	}
+	res, _ := adminLogin(t, srv, mintAdminLogin(secret, time.Now().Add(10*time.Second)))
+	cookie := res.Cookies()[0]
+	req, _ := http.NewRequest("GET", srv.URL+"/admin/sessions", nil)
+	req.AddCookie(cookie)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Sessions []struct{ ID string }
+		CSRF     string
+	}
+	json.NewDecoder(res.Body).Decode(&body)
+	res.Body.Close()
+	if len(body.Sessions) != 1 {
+		t.Fatalf("sessions = %+v", body.Sessions)
+	}
+	q := url.Values{"csrf": {body.CSRF}, "id": {body.Sessions[0].ID}, "color-scheme": {"white-black"}}
+	h := http.Header{}
+	h.Set("Cookie", cookie.Name+"="+cookie.Value)
+	viewer, _, err := websocket.DefaultDialer.Dial(wsURL+"/admin/websocket-tunnel?"+q.Encode(), h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer viewer.Close()
+	readUntil(t, viewer, "ready")
+	if got := g.conn(t, 1).connect[4]; got != "" {
+		t.Fatalf("viewer's color-scheme reached guacd: %q", got)
+	}
+
+	for i, c := range []struct{ query, want string }{
+		{"&color-scheme=", "green-black"},
+		{"&color-scheme=" + url.QueryEscape("foreground: rgb:83/94/96; background: rgb:00/2b/36"),
+			"foreground: rgb:83/94/96; background: rgb:00/2b/36"},
+		{"&color-scheme=" + strings.Repeat("x", maxColorScheme), strings.Repeat("x", maxColorScheme)},
+		{"&color-scheme=" + strings.Repeat("x", maxColorScheme+1), "green-black"},
+	} {
+		ws := open(c.query)
+		if got := g.conn(t, i+2).connect[4]; got != c.want {
+			t.Errorf("%.40q: guacd got color-scheme %.40q, want %.40q", c.query, got, c.want)
+		}
+		ws.Close()
+	}
+
+	ro := signToken(TokenPayload{Protocol: "ssh", Parameters: map[string]string{
+		"hostname": "h", "read-only": "true"}}, secret)
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL+"/websocket-tunnel?token="+ro+"&color-scheme=white-black", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	readUntil(t, ws, "ready")
+	if got := g.conn(t, 6).connect[4]; got != "" {
+		t.Fatalf("read-only session's color-scheme reached guacd: %q", got)
 	}
 }

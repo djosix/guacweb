@@ -29,6 +29,62 @@
                   white-space: pre-wrap; }
   #status a { color: #cdf; text-decoration: underline; pointer-events: auto;
               cursor: pointer; margin-left: 8px; }
+  [hidden] { display: none !important; }
+
+  /* Text size and colors of a terminal: a tab hanging from the top edge, left
+     of guacd's scrollbar, that opens a panel. Shown only once guacd lets
+     this page change them. */
+  .term-tab { position: fixed; top: 0; right: 28px; z-index: 20;
+              min-width: 34px; height: 20px; padding: 0 9px; border: 0;
+              border-radius: 0 0 7px 7px; background: rgba(30, 33, 38, .82);
+              color: #d9dde2; font: 600 11px/20px system-ui, sans-serif;
+              font-variant-numeric: tabular-nums;
+              box-shadow: 0 2px 10px rgba(0, 0, 0, .35);
+              opacity: .45; cursor: pointer; transition: opacity .12s; }
+  .term-tab:hover, .term-tab.lit, .term-tab[aria-expanded="true"] { opacity: 1; }
+  .term-scrim { position: fixed; inset: 0; z-index: 19; }
+  .term-panel { position: fixed; top: 26px; right: 12px; z-index: 21;
+                box-sizing: border-box; width: 268px;
+                max-height: calc(100% - 38px); overflow: auto;
+                padding: 12px 12px 8px; border-radius: 10px;
+                background: rgba(24, 27, 31, .97); color: #e3e6ea;
+                border: 1px solid rgba(255, 255, 255, .1);
+                box-shadow: 0 14px 36px rgba(0, 0, 0, .5);
+                font: 13px/1.35 system-ui, sans-serif; text-align: left; }
+  .tp-row { display: flex; align-items: center; justify-content: space-between; }
+  .tp-label { color: #9ca3ab; font-size: 12px; }
+  .tp-step { display: inline-flex; align-items: center; border-radius: 7px;
+             background: rgba(255, 255, 255, .07); }
+  .tp-step button { width: 30px; height: 28px; border: 0; border-radius: 7px;
+                    background: none; color: inherit; cursor: pointer;
+                    font: 17px/1 system-ui, sans-serif; }
+  .tp-step button:hover:not(:disabled) { background: rgba(255, 255, 255, .1); }
+  .tp-step button:disabled { opacity: .3; cursor: default; }
+  .tp-step output { min-width: 44px; text-align: center; font-weight: 600;
+                    font-variant-numeric: tabular-nums; }
+  .tp-keys { margin: 6px 0 0; color: #868e96; font-size: 11.5px; }
+  .tp-keys kbd { font: inherit; color: #c3c8ce; }
+  .tp-themes { margin: 12px 0 0; padding: 0; border: 0; min-width: 0; }
+  .tp-themes legend { padding: 0; margin-bottom: 6px; }
+  .tp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  .tp-theme { position: relative; display: block; min-width: 0; cursor: pointer; }
+  .tp-theme input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; }
+  .tp-sw { display: block; padding: 7px 8px; border-radius: 6px;
+           background: var(--bg); color: var(--fg);
+           box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1);
+           font: 11px/1.3 ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+           white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tp-dots { display: flex; gap: 3px; margin-top: 6px; }
+  .tp-dots i { width: 9px; height: 4px; border-radius: 2px; }
+  .tp-theme input:checked + .tp-sw { box-shadow: 0 0 0 2px #e3e6ea; }
+  .tp-theme input:focus-visible + .tp-sw { outline: 2px solid #8ab4f8; outline-offset: 3px; }
+  .tp-foot { display: flex; justify-content: flex-end; margin-top: 8px; }
+  .tp-foot button { padding: 4px 8px; border: 0; border-radius: 6px; background: none;
+                    color: #c3c8ce; font: 12.5px system-ui, sans-serif; cursor: pointer; }
+  .tp-foot button:hover:not(:disabled) { background: rgba(255, 255, 255, .08); color: #fff; }
+  .tp-foot button:disabled { opacity: .35; cursor: default; }
+  .term-tab:focus-visible, .term-panel button:focus-visible {
+    opacity: 1; outline: 2px solid #8ab4f8; outline-offset: 2px; }
 </style>
 <script src="vendor/guacamole-common-js/guacamole-common.min.js"></script>
 </head>
@@ -41,6 +97,31 @@
   </div>
 </div>
 <div id="status">connecting…</div>
+<button class="term-tab" id="term-tab" type="button" hidden aria-expanded="false"
+        aria-controls="term-panel" aria-label="Text size and colors"
+        title="Text size and colors">Aa</button>
+<div class="term-scrim" id="term-scrim" hidden></div>
+<div class="term-panel" id="term-panel" role="dialog" aria-label="Text size and colors" hidden>
+  <div>
+    <div class="tp-row">
+      <span class="tp-label" id="tp-size-label">Size</span>
+      <span class="tp-step" role="group" aria-labelledby="tp-size-label">
+        <button type="button" id="tp-smaller" aria-label="Smaller">−</button>
+        <output id="tp-size" aria-live="polite"></output>
+        <button type="button" id="tp-larger" aria-label="Larger">+</button>
+      </span>
+    </div>
+    <p class="tp-keys" id="tp-keys"></p>
+  </div>
+  <fieldset class="tp-themes">
+    <legend class="tp-label">Colors</legend>
+    <div class="tp-grid" id="tp-grid"></div>
+  </fieldset>
+  <div class="tp-foot">
+    <button type="button" id="tp-reset"
+            title="Back to the size and colors this session started with">Reset</button>
+  </div>
+</div>
 <script>
 (function () {
   const params = new URLSearchParams(location.search);
@@ -115,6 +196,7 @@
   let hadError = false;
   function showError(prefix, status) {
     hadError = true;
+    endSession();
     statusEl.classList.add('error');
     statusEl.classList.remove('hidden');
     statusEl.innerHTML = escapeHTML(prefix + ' — ' + describeStatus(status)) + RECONNECT_LINK;
@@ -134,6 +216,7 @@
         document.title = tokenPayload.title;
       }
     } else if (state === 5) {
+      endSession();
       if (!hadError) {
         statusEl.classList.remove('error');
         setStatus('Disconnected.' + RECONNECT_LINK, false);
@@ -145,8 +228,20 @@
 
   // Keyboard
   const keyboard = new Guacamole.Keyboard(document);
-  keyboard.onkeydown = (k) => { guac.sendKeyEvent(1, k); return false; };
-  keyboard.onkeyup   = (k) => { guac.sendKeyEvent(0, k); return false; };
+  const keyDown = (k) => { guac.sendKeyEvent(1, k); return false; };
+  const keyUp   = (k) => { guac.sendKeyEvent(0, k); return false; };
+  // While a panel of this page is open, keys stay in the page: the keyboard
+  // lets go of every key it holds and ignores events until keys go back.
+  function keysToRemote(on) {
+    if (on) {
+      keyboard.onkeydown = keyDown;
+      keyboard.onkeyup = keyUp;
+    } else {
+      keyboard.reset();
+      keyboard.onkeydown = keyboard.onkeyup = null;
+    }
+  }
+  keysToRemote(true);
 
   // Mouse
   const mouse = new Guacamole.Mouse(display.getElement());
@@ -213,6 +308,302 @@
   document.addEventListener('copy',  () => setTimeout(pushClipboard, 50));
   document.addEventListener('cut',   () => setTimeout(pushClipboard, 50));
 
+  // Text size and colors of a terminal (SSH, telnet, Kubernetes), kept in
+  // this browser for later sessions.
+  //
+  // Size is a zoom, never guacd's font-size. guacd changes a running
+  // terminal's font without taking the terminal's lock (1.5.5, and 1.6.0
+  // still does), so a change while the terminal is printing can crash guacd
+  // and end the session. A session starts at the saved zoom through the DPI
+  // it asks for, which guacd draws its font at, so the text is sharp. A
+  // change while it runs asks for that many fewer pixels, as a resized
+  // window does, and the browser scales the display up to fit: slightly
+  // soft until the next session.
+  //
+  // Colors go through guacd. A session starts with the saved ones: the
+  // tunnel passes them to guacd in place of the token's. Once the terminal
+  // starts, guacd tells the user who opened the session its color scheme on
+  // an "argv" stream, takes a new one on an argv stream of ours, and echoes
+  // each one it applies. Only a stream guacd accepts means the colors can
+  // change: a read-only session refuses, and as it cannot resize either, it
+  // gets no tab. Sent over argv as a session started, the saved colors left
+  // a few cells in the old ones in testing; later changes did not, even while
+  // the terminal printed.
+  //
+  // A read-only session, which can change neither, starts as the token says.
+  const protocol = tokenPayload ? String(tokenPayload.protocol).toLowerCase() : '';
+  const terminal = ['ssh', 'telnet', 'kubernetes'].includes(protocol);
+  const tokenParams = (tokenPayload && tokenPayload.parameters) || {};
+  const savedPrefs = terminal && tokenParams['read-only'] !== 'true';
+  const SCHEME = 'color-scheme';
+  const ZOOMS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+  const PREFS = 'guacweb.terminal';
+  const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || '');
+
+  function prefs() {
+    try {
+      const p = JSON.parse(localStorage.getItem(PREFS));
+      return p && typeof p === 'object' ? p : {};
+    } catch (e) { return {}; }
+  }
+  function savePref(key, value) {
+    const p = prefs();
+    if (value === undefined) delete p[key]; else p[key] = value;
+    try {
+      if (Object.keys(p).length) localStorage.setItem(PREFS, JSON.stringify(p));
+      else localStorage.removeItem(PREFS);
+    } catch (e) { /* storage blocked */ }
+  }
+
+  let zoom = savedPrefs && ZOOMS.includes(prefs().zoom) ? prefs().zoom : 1;
+  const startZoom = zoom;
+
+  // guacd's own palette, which its named schemes use: red to cyan.
+  const GUACD_ANSI = ['#993e3e', '#3e993e', '#99993e', '#3e3e99', '#993e99', '#3e9999'];
+  const SOLARIZED = ['#073642', '#dc322f', '#859900', '#b58900', '#268bd2', '#d33682',
+                     '#2aa198', '#eee8d5', '#002b36', '#cb4b16', '#586e75', '#657b83',
+                     '#839496', '#6c71c4', '#93a1a1', '#fdf6e3'];
+  // A scheme in guacd's own syntax: "foreground: rgb:83/94/96; color0: …".
+  function paletteScheme(fg, bg, colors) {
+    const x = (c) => 'rgb:' + c.slice(1, 3) + '/' + c.slice(3, 5) + '/' + c.slice(5, 7);
+    return ['foreground: ' + x(fg), 'background: ' + x(bg)]
+      .concat(colors.map((c, i) => 'color' + i + ': ' + x(c))).join('; ');
+  }
+  const THEMES = [
+    { id: 'gray-black', name: 'Gray on black', value: 'gray-black',
+      fg: '#999999', bg: '#000000', ansi: GUACD_ANSI },
+    { id: 'white-black', name: 'White on black', value: 'white-black',
+      fg: '#ffffff', bg: '#000000', ansi: GUACD_ANSI },
+    { id: 'green-black', name: 'Green on black', value: 'green-black',
+      fg: '#3e993e', bg: '#000000', ansi: GUACD_ANSI },
+    { id: 'black-white', name: 'Black on white', value: 'black-white',
+      fg: '#000000', bg: '#ffffff', ansi: GUACD_ANSI },
+    { id: 'solarized-dark', name: 'Solarized dark',
+      value: paletteScheme('#839496', '#002b36', SOLARIZED),
+      fg: '#839496', bg: '#002b36', ansi: SOLARIZED.slice(1, 7) },
+    { id: 'solarized-light', name: 'Solarized light',
+      value: paletteScheme('#657b83', '#fdf6e3', SOLARIZED),
+      fg: '#657b83', bg: '#fdf6e3', ansi: SOLARIZED.slice(1, 7) },
+  ];
+  // guacd reads an empty scheme as gray-black.
+  const sameScheme = (a, b) =>
+    (String(a).trim() || 'gray-black') === (String(b).trim() || 'gray-black');
+
+  // The colors picked before, which the session starts with, and the token's,
+  // which Reset goes back to ('' is guacd's default).
+  const savedTheme = savedPrefs ? THEMES.find((t) => t.id === prefs().theme) : undefined;
+  const tokenScheme = String(tokenParams['color-scheme'] || '');
+  const scheme = {
+    now: null,      // what guacd last said, null until it says
+    want: null,     // sent, its echo not back yet
+    queued: null,   // waiting for a stream
+    stream: null,   // a stream guacd accepted, ready for one value
+    usable: false,  // guacd accepted a stream
+  };
+  let ended = false;
+  function endSession() {
+    ended = true;
+    renderTerm();
+  }
+  const shownScheme = () => (scheme.want !== null ? scheme.want : scheme.now);
+  const adjustable = () => terminal && scheme.usable && !ended;
+
+  guac.onargv = (stream, mimetype, name) => {
+    if (mimetype !== 'text/plain' || name !== SCHEME) return;
+    const reader = new Guacamole.StringReader(stream);
+    let text = '';
+    reader.ontext = (t) => { text += t; };
+    reader.onend = () => {
+      const first = scheme.now === null;
+      scheme.now = text;
+      if (scheme.want === text) scheme.want = null;
+      if (first) openSchemeStream();
+      renderTerm();
+    };
+  };
+
+  // Opens a stream guacd can take one new scheme on. The first one guacd
+  // accepts makes the colors adjustable.
+  function openSchemeStream() {
+    const s = guac.createArgumentValueStream('text/plain', SCHEME);
+    s.onack = (status) => {
+      s.onack = null;
+      if (status.isError()) return;
+      scheme.stream = s;
+      if (!scheme.usable) {
+        scheme.usable = true;
+        renderTerm();
+      }
+      flushScheme();
+    };
+  }
+  function flushScheme() {
+    const s = scheme.stream;
+    if (!s || scheme.queued === null) return;
+    const w = new Guacamole.StringWriter(s);
+    w.sendText(scheme.queued);
+    w.sendEnd();
+    scheme.queued = null;
+    scheme.stream = null;
+    openSchemeStream();
+  }
+  // A scheme asked for before guacd is ready for it replaces the one waiting.
+  function setScheme(value) {
+    if (!scheme.usable || ended || sameScheme(value, shownScheme())) return;
+    scheme.want = scheme.queued = value;
+    flushScheme();
+    renderTerm();
+  }
+
+  // step: +1 or -1 through ZOOMS, or 0 for 100%.
+  function stepZoom(step) {
+    const i = ZOOMS.indexOf(zoom);
+    const next = step === 0 ? 1 : ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, i + step))];
+    if (next !== zoom) {
+      zoom = next;
+      const d = optimalDims();
+      try { guac.sendSize(d.w, d.h); } catch (e) {}
+    }
+    savePref('zoom', zoom === 1 ? undefined : zoom);
+    renderTerm();
+  }
+  function chooseTheme(id) {
+    const t = THEMES.find((t) => t.id === id);
+    if (!t) return;
+    setScheme(t.value);
+    savePref('theme', t.id);
+  }
+  function resetTerm() {
+    stepZoom(0);
+    setScheme(tokenScheme);
+    savePref('theme');
+  }
+
+  const tab = document.getElementById('term-tab');
+  const scrim = document.getElementById('term-scrim');
+  const panel = document.getElementById('term-panel');
+  const sizeOut = document.getElementById('tp-size');
+  const smaller = document.getElementById('tp-smaller');
+  const larger = document.getElementById('tp-larger');
+  const grid = document.getElementById('tp-grid');
+  const resetBtn = document.getElementById('tp-reset');
+  const mod = mac ? '⌘' : 'Ctrl ';
+  document.getElementById('tp-keys').innerHTML =
+    'Or press <kbd>' + mod + '+</kbd>, <kbd>' + mod + '−</kbd> or <kbd>' + mod + '0</kbd>';
+  smaller.title = 'Smaller (' + mod + '−)';
+  larger.title = 'Larger (' + mod + '+)';
+  for (const t of THEMES) {
+    const label = document.createElement('label');
+    label.className = 'tp-theme';
+    const input = document.createElement('input');
+    input.type = 'radio';
+    input.name = 'tp-theme';
+    input.value = t.id;
+    const sw = document.createElement('span');
+    sw.className = 'tp-sw';
+    sw.style.setProperty('--bg', t.bg);
+    sw.style.setProperty('--fg', t.fg);
+    sw.textContent = t.name;
+    const dots = document.createElement('span');
+    dots.className = 'tp-dots';
+    for (const c of t.ansi) {
+      const dot = document.createElement('i');
+      dot.style.background = c;
+      dots.appendChild(dot);
+    }
+    sw.appendChild(dots);
+    label.append(input, sw);
+    grid.appendChild(label);
+  }
+
+  // The page behind the display takes the terminal's background, so no
+  // strip of another color shows at its edges.
+  function schemeBackground(v) {
+    const t = THEMES.find((t) => sameScheme(t.value, v));
+    if (t) return t.bg;
+    const m = /(?:^|;)\s*background\s*:\s*rgb:([0-9a-f]{2})\/([0-9a-f]{2})\/([0-9a-f]{2})/i
+      .exec(v || '');
+    return m ? '#' + m[1] + m[2] + m[3] : '';
+  }
+
+  const zoomText = () => Math.round(zoom * 100) + '%';
+  function renderTerm() {
+    if (scheme.now !== null) document.body.style.background = schemeBackground(shownScheme());
+    const on = adjustable();
+    tab.hidden = !on;
+    if (!on) {
+      openPanel(false);
+      return;
+    }
+    sizeOut.textContent = zoomText();
+    smaller.disabled = zoom <= ZOOMS[0];
+    larger.disabled = zoom >= ZOOMS[ZOOMS.length - 1];
+    for (const input of grid.querySelectorAll('input')) {
+      input.checked = sameScheme(THEMES.find((t) => t.id === input.value).value, shownScheme());
+    }
+    resetBtn.disabled = zoom === 1 && sameScheme(shownScheme(), tokenScheme);
+  }
+
+  let panelOpen = false;
+  function openPanel(open) {
+    if (open === panelOpen) return;
+    panelOpen = open;
+    if (open) keysToRemote(false);
+    panel.hidden = scrim.hidden = !open;
+    tab.setAttribute('aria-expanded', String(open));
+    if (open) {
+      const first = Array.from(panel.querySelectorAll('button, input:checked'))
+        .find((el) => !el.disabled && el.getClientRects().length);
+      if (first) first.focus();
+    } else {
+      keysToRemote(true);
+      displayEl.focus();
+    }
+  }
+  tab.addEventListener('click', () => openPanel(!panelOpen));
+  scrim.addEventListener('pointerdown', (e) => { e.preventDefault(); openPanel(false); });
+  document.addEventListener('keydown', (e) => {
+    if (panelOpen && e.key === 'Escape') { e.preventDefault(); openPanel(false); }
+  });
+  smaller.addEventListener('click', () => stepZoom(-1));
+  larger.addEventListener('click', () => stepZoom(1));
+  grid.addEventListener('change', (e) => chooseTheme(e.target.value));
+  resetBtn.addEventListener('click', resetTerm);
+
+  // ⌘ or Ctrl with + − 0 change the size, as in terminal apps, and never
+  // reach the terminal. The tab shows the new size for a moment.
+  function zoomStep(e) {
+    if (e.altKey || e.isComposing || (mac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey)) return null;
+    if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') return 1;
+    if (e.key === '-' || e.code === 'NumpadSubtract') return -1;
+    if (e.key === '0' || e.code === 'Numpad0') return 0;
+    return null;
+  }
+  let heldKey = null, flashTimer;
+  window.addEventListener('keydown', (e) => {
+    if (!adjustable()) return;
+    const step = zoomStep(e);
+    if (step === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    heldKey = e.code;
+    stepZoom(step);
+    if (panelOpen) return;
+    tab.textContent = zoomText();
+    tab.classList.add('lit');
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+      tab.textContent = 'Aa';
+      tab.classList.remove('lit');
+    }, 1200);
+  }, true);
+  window.addEventListener('keyup', (e) => {
+    if (heldKey === null || e.code !== heldKey) return;
+    heldKey = null;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+
   // Auto-fit on remote display resize. Sizing is read from mainEl (the outer
   // viewport) using offsetWidth/offsetHeight, matching guacClient.js.
   function fit() {
@@ -231,13 +622,16 @@
   // every window and font would show at 1/DPR of their size. A VNC desktop is
   // asked for in CSS pixels instead: the size a normal screen shows it at,
   // slightly soft on a HiDPI one.
-  const vnc = !!tokenPayload && String(tokenPayload.protocol).toLowerCase() === 'vnc';
+  // A terminal's zoom (see above) multiplies the DPI it starts with, and the
+  // part of a later change that DPI cannot carry divides the pixels asked for.
+  const vnc = protocol === 'vnc';
   function optimalDims() {
     const pr = vnc ? 1 : (window.devicePixelRatio || 1);
+    const scaled = zoom / startZoom;
     return {
-      w:   Math.floor(mainEl.offsetWidth  * pr),
-      h:   Math.floor(mainEl.offsetHeight * pr),
-      dpi: Math.floor(96 * pr),
+      w:   Math.floor(mainEl.offsetWidth  * pr / scaled),
+      h:   Math.floor(mainEl.offsetHeight * pr / scaled),
+      dpi: Math.floor(96 * pr * startZoom),
     };
   }
 
@@ -263,6 +657,7 @@
   q.set('width',  String(d0.w));
   q.set('height', String(d0.h));
   q.set('dpi',    String(d0.dpi));
+  if (savedTheme) q.set('color-scheme', savedTheme.value);
   q.append('audio', 'audio/L16');
   q.append('audio', 'audio/L8');
   q.append('image', 'image/png');

@@ -244,7 +244,16 @@ type clientInfo struct {
 	Video    []string
 	Image    []string
 	Timezone string
+	// ColorScheme, if set, replaces the token's color-scheme: the session
+	// page sends the terminal colors its user picked, so the session starts
+	// with them. guacd lets the session's owner change them at any time.
+	ColorScheme string
 }
+
+// maxColorScheme caps a color-scheme from the session page. A full 16-color
+// scheme is about 420 bytes, and guacd takes an instruction of at most 8 KiB,
+// the whole of `connect` included.
+const maxColorScheme = 1024
 
 func handshake(rw *bufio.ReadWriter, p *TokenPayload, ci clientInfo) error {
 	write := func(parts ...string) error {
@@ -302,6 +311,9 @@ func handshake(rw *bufio.ReadWriter, p *TokenPayload, ci clientInfo) error {
 	connect := append([]string{"connect"}, make([]string, len(paramNames))...)
 	for i, name := range paramNames {
 		connect[i+1] = p.Parameters[name]
+		if name == "color-scheme" && ci.ColorScheme != "" {
+			connect[i+1] = ci.ColorScheme
+		}
 	}
 	if err := write(connect...); err != nil {
 		return err
@@ -383,7 +395,13 @@ func tunnelHandler(secret []byte, guacdAddr string, reg *sessionRegistry, recs *
 				reg.remove(id)
 			}, rec
 		}
-		serveTunnel(w, r, guacdAddr, payload, clientInfoFromQuery(q),
+		ci := clientInfoFromQuery(q)
+		// The page may only pick what guacd would let it change during the
+		// session anyway, which a read-only session cannot.
+		if v := q.Get("color-scheme"); len(v) <= maxColorScheme && payload.Parameters["read-only"] != "true" {
+			ci.ColorScheme = v
+		}
+		serveTunnel(w, r, guacdAddr, payload, ci,
 			tunnelOptions{label: payload.Protocol, onReady: onReady})
 	}
 }

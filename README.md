@@ -67,7 +67,7 @@ browser  ──WebSocket──▶  guacweb  ──TCP──▶  guacd  ──RDP
 `guacweb`:
 
 1. Verifies the `?token=` HMAC-SHA256 signature against `GUACWEB_SECRET`.
-2. Dials `guacd` and runs the Guacamole protocol handshake (`select` → `args` → `size`/`audio`/`video`/`image`/`timezone` → `connect`) using the connection settings from the token payload.
+2. Dials `guacd` and runs the Guacamole protocol handshake (`select` → `args` → `size`/`audio`/`video`/`image`/`timezone` → `connect`) using the connection settings from the token payload. The one exception is a terminal's `color-scheme`: the session page may send the colors its user picked, which guacd would let them change during the session anyway, and so not for a read-only session (see the notes on terminals under [Token examples by protocol](#token-examples-by-protocol)).
 3. Upgrades the browser request to a WebSocket and bridges Guacamole protocol frames in both directions.
 
 There is no database, no user store, no session store. The token *is* the session. (Open sessions are also kept in memory so the [admin console](#admin-console-admin) can list and watch them.)
@@ -169,6 +169,13 @@ guacweb sign vnc \
 ```
 
 The session page asks the remote desktop for the size of the browser window. RDP and SSH get it in device pixels with a matching DPI (192 on a 2× screen), so they stay sharp at their usual size. VNC has no DPI, so a VNC desktop is asked for in CSS pixels: on a 2× screen it shows at its usual size, slightly soft, instead of at half size. A VNC server that cannot resize keeps its own size, scaled to fit the window. The remote's pointer replaces the browser's, at the size the remote drew it, so a terminal's I-bar keeps its size on a 2× screen too.
+
+On a terminal (SSH, telnet, Kubernetes) the **Aa** tab at the top right sets the text size and colors while the session runs: six color schemes, guacd's four plus Solarized dark and light. ⌘ or Ctrl with `+`, `−` and `0` change the size as well, as in terminal apps, so those keys no longer reach the terminal. The browser keeps the choice, and later sessions start with it. **Reset**, like `0` for the size alone, goes back to 100% and the token's `color-scheme` (or guacd's default). A read-only session (`read-only=true`) starts as the token says and shows no tab, as guacd lets it change neither.
+
+guacd redraws a running terminal without its lock when the font or colors change (1.5.5, and 1.6.0 still does), so the page keeps those changes away from guacd where it can:
+
+- The size is a zoom on top of the token's `font-size`, never a change to it: a font change while the terminal was printing crashed guacd and ended the session in testing. A session starts at the saved zoom through the DPI it asks for, so text is sharp. A change during the session asks for fewer or more pixels, as resizing the window does, and the browser scales the display: slightly soft until the next session.
+- The saved colors go to guacd with the session's other settings: the tunnel takes `color-scheme=` (up to 1 KiB) in place of the token's. Sent over guacd's `argv` stream as a session started, they left a few cells in the old colors in testing. Colors changed later in the session do go over `argv`, and in testing that neither crashed guacd nor left a cell behind, even while the terminal printed.
 
 The corresponding payload that gets signed for the SSH example is:
 
