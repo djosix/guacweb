@@ -246,7 +246,7 @@ The browser then opens `https://guacweb.example.com/?token=<token>` and lands di
 
 ## Manual connect form (`/connect`)
 
-For ad-hoc use by anyone who knows the secret, `guacweb` ships a tiny built-in form at `/connect`. The user picks a protocol, fills the connection fields, types the secret, and clicks Connect. Its **Meta** rows set the token's [`meta`](#token-format), one key and value per row; blank rows are skipped.
+For ad-hoc use by anyone who knows the secret, `guacweb` ships a tiny built-in form at `/connect`. The user picks a protocol, fills the connection fields, types the secret, and clicks Connect. The **Token** section holds what goes into the token besides the connection: the page title, the token's [`meta`](#token-format) (**+ Add** a row per key and value; blank rows are skipped), when it expires, and the secret that signs it.
 
 The secret never leaves the browser. The page does:
 
