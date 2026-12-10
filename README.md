@@ -168,6 +168,8 @@ guacweb sign vnc \
     --ttl=1h
 ```
 
+The session page asks the remote desktop for the size of the browser window. RDP and SSH get it in device pixels with a matching DPI (192 on a 2× screen), so they stay sharp at their usual size. VNC has no DPI, so a VNC desktop is asked for in CSS pixels: on a 2× screen it shows at its usual size, slightly soft, instead of at half size. A VNC server that cannot resize keeps its own size, scaled to fit the window.
+
 The corresponding payload that gets signed for the SSH example is:
 
 ```json

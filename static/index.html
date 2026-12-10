@@ -212,8 +212,15 @@
 
   // Match guacamole-client (ManagedClient.js getConnectString): remote pixel
   // dimensions are CSS-pixel size × devicePixelRatio, and dpi is 96 × DPR.
+  // VNC is the exception: guacd resizes a VNC desktop to the size asked for
+  // (when its server allows it) but has no DPI to pass on, so on a HiDPI
+  // screen the desktop would get DPR times the pixels at the same 96 DPI and
+  // every window and font would show at 1/DPR of their size. A VNC desktop is
+  // asked for in CSS pixels instead: the size a normal screen shows it at,
+  // slightly soft on a HiDPI one.
+  const vnc = !!tokenPayload && String(tokenPayload.protocol).toLowerCase() === 'vnc';
   function optimalDims() {
-    const pr = window.devicePixelRatio || 1;
+    const pr = vnc ? 1 : (window.devicePixelRatio || 1);
     return {
       w:   Math.floor(mainEl.offsetWidth  * pr),
       h:   Math.floor(mainEl.offsetHeight * pr),
