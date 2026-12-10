@@ -7,6 +7,7 @@
  *                               browser (WebCodecs), faster than real time
  *   guacwebPlayer.ExportDialog  options and progress around exportMp4
  *   guacwebPlayer.zipStore      bundles files into an uncompressed zip
+ *   guacwebPlayer.tooltips      quick tooltips for elements with data-tip
  *
  * A source is {name, url} (fetched; the server sends plain .guac) or
  * {name, blob} (a local .guac or .guac.gz file, read in this browser).
@@ -195,8 +196,113 @@
     return e;
   }
 
+  // ------------------------------------------------------------ tooltips
+
+  // tooltips() gives every element with data-tip a quick tooltip, in place
+  // of the browser's slow title one: up once the pointer rests a moment (at
+  // once when it moves on to the next), on keyboard focus too, and gone on a
+  // click, a scroll or Escape. With data-tip-clip it only shows while the
+  // element's text is cut off. Calling it again does nothing.
+  const TIP_WAIT = 200; // ms the pointer rests before a tooltip shows
+  const TIP_WARM = 500; // ms after one hides during which the next shows at once
+  let tipEl = null;
+
+  function tooltips() {
+    if (tipEl || typeof document === 'undefined' || !document.body) return;
+    tipEl = el('div', 'gp-tip');
+    tipEl.id = 'gp-tip';
+    tipEl.setAttribute('role', 'tooltip');
+    tipEl.hidden = true;
+    document.body.appendChild(tipEl);
+    let owner = null;   // whose tooltip shows
+    let pending = null; // whose tooltip is about to
+    let muted = null;   // clicked: none for it until the pointer leaves
+    let timer = 0, hiddenAt = 0, pointerX = null;
+
+    const cut = (n) => n.scrollWidth > n.clientWidth + 1;
+    const textOf = (n) => {
+      const text = n.isConnected ? n.getAttribute('data-tip') : '';
+      if (!text) return '';
+      if (n.hasAttribute('data-tip-clip') && !cut(n) && !Array.prototype.some.call(n.querySelectorAll('*'), cut)) return '';
+      return text;
+    };
+    const tipped = (e) => (e.target && e.target.closest ? e.target.closest('[data-tip]') : null);
+
+    // Above the element, or under it when there is no room; at the pointer
+    // over a wide element, centred over a narrow one.
+    const place = (byPointer) => {
+      const r = owner.getBoundingClientRect();
+      const w = tipEl.offsetWidth, h = tipEl.offsetHeight;
+      const x = byPointer && pointerX !== null && r.width > 160 ? pointerX : r.left + r.width / 2;
+      const left = Math.max(6, Math.min(x - w / 2, innerWidth - w - 6));
+      let top = r.top - h - 6;
+      if (top < 6) top = Math.min(r.bottom + 6, innerHeight - h - 6);
+      tipEl.style.transform = 'translate(' + Math.round(left) + 'px, ' + Math.round(top) + 'px)';
+    };
+
+    function hide() {
+      clearTimeout(timer);
+      pending = null;
+      if (!owner) return;
+      if (owner.getAttribute('aria-describedby') === tipEl.id) owner.removeAttribute('aria-describedby');
+      owner = null;
+      hiddenAt = Date.now();
+      tipEl.hidden = true;
+    }
+
+    function show(n, byPointer) {
+      const text = textOf(n);
+      hide();
+      if (!text) return;
+      owner = n;
+      tipEl.textContent = text;
+      tipEl.hidden = false;
+      place(byPointer);
+      if (n.getAttribute('aria-label') !== text && !n.hasAttribute('aria-describedby')) {
+        n.setAttribute('aria-describedby', tipEl.id);
+      }
+    }
+
+    document.addEventListener('pointerover', (e) => {
+      if (e.pointerType === 'touch') return;
+      pointerX = e.clientX;
+      const n = tipped(e);
+      if (n === owner || n === pending || (n && n === muted)) return;
+      hide();
+      if (!n) return;
+      pending = n;
+      timer = setTimeout(() => show(n, true), Date.now() - hiddenAt < TIP_WARM ? 0 : TIP_WAIT);
+    });
+    document.addEventListener('pointermove', (e) => {
+      pointerX = e.clientX;
+      if (owner && !owner.isConnected) hide();
+    }, { passive: true });
+    document.addEventListener('pointerout', (e) => {
+      const n = tipped(e);
+      if (!n || (e.relatedTarget && n.contains(e.relatedTarget))) return;
+      if (n === muted) muted = null;
+      if (n === owner || n === pending) hide();
+    });
+    document.addEventListener('pointerdown', (e) => {
+      muted = tipped(e);
+      hide();
+    }, true);
+    document.addEventListener('focusin', (e) => {
+      const n = tipped(e);
+      if (n && n !== owner && e.target.matches(':focus-visible')) show(n, false);
+    });
+    document.addEventListener('focusout', (e) => {
+      if (owner && owner.contains(e.target)) hide();
+    });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hide(); }, true);
+    window.addEventListener('scroll', hide, true);
+    window.addEventListener('resize', hide);
+    window.addEventListener('blur', hide);
+  }
+
   class Player {
     constructor(container) {
+      tooltips();
       this.root = el('div', 'gp');
       this.stage = el('div', 'gp-stage');
       const center = el('div', 'gp-center'), middle = el('div', 'gp-middle');
@@ -207,11 +313,11 @@
       this.stage.append(center, this.statusEl);
 
       const bar = el('div', 'gp-bar');
-      const btn = (key, title) => {
+      const btn = (key, label) => {
         const b = el('button', 'gp-btn');
         b.type = 'button';
-        b.title = title;
-        b.setAttribute('aria-label', title);
+        b.dataset.tip = label;
+        b.setAttribute('aria-label', label);
         b.innerHTML = ICONS[key];
         return b;
       };
@@ -227,7 +333,8 @@
       this.seekEl.value = '0';
       this.seekEl.setAttribute('aria-label', 'Position');
       this.speedEl = el('select', 'gp-speed');
-      this.speedEl.title = 'Playback speed';
+      this.speedEl.dataset.tip = 'Playback speed';
+      this.speedEl.setAttribute('aria-label', 'Playback speed');
       for (const s of SPEEDS) {
         const o = el('option', '', s + '×');
         o.value = String(s);
@@ -450,7 +557,11 @@
     update() {
       const ok = this.ready();
       this.playBtn.innerHTML = this.playing ? ICONS.pause : ICONS.play;
-      this.playBtn.title = this.playing ? 'Pause (Space)' : 'Play (Space)';
+      const label = this.playing ? 'Pause (Space)' : 'Play (Space)';
+      if (this.playBtn.dataset.tip !== label) {
+        this.playBtn.dataset.tip = label;
+        this.playBtn.setAttribute('aria-label', label);
+      }
       for (const b of [this.playBtn, this.backBtn, this.fwdBtn, this.seekEl, this.speedEl]) b.disabled = !ok;
       this.timeEl.textContent = fmtTime(this.position) + ' / ' + fmtTime(this.duration);
       if (!this.dragging) this.seekEl.value = String(this.position);
@@ -993,7 +1104,7 @@
 
   const api = {
     Player, ExportDialog, exportMp4, muxMp4, zipStore, crc32, readText, readInstructions,
-    canExport, fmtTime, fmtBytes, saveBlob, mp4Name, baseName, displayFilter, fastRendering,
+    canExport, fmtTime, fmtBytes, saveBlob, mp4Name, baseName, displayFilter, fastRendering, tooltips,
   };
   root.guacwebPlayer = api;
   if (typeof module === 'object' && module.exports) module.exports = api;

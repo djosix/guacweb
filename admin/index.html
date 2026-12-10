@@ -7,100 +7,118 @@
 <title>guacweb · admin</title>
 <link rel="stylesheet" href="player.css">
 <style>
+  /* A control-room console: cool graphite chrome around black screens, one
+     periwinkle accent for what you act on, and tally red only for recording. */
+  :root {
+    color-scheme: dark;
+    --bg: #111317;
+    --panel: #171a1f;
+    --raised: #1f232a;
+    --hover: #181b21;
+    --line: #23272e;
+    --line-2: #323843;
+    --text: #e6e8ec;
+    --text-2: #a1a8b3;
+    --text-3: #6c7380;
+    --accent: #7ea6ff;
+    --accent-bg: rgba(126, 166, 255, .11);
+    --tally: #ff5757;
+    --warn: #f0b44c;
+    --danger: #ff8080;
+    --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --header-h: 53px;
+  }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  html, body { margin: 0; padding: 0; min-height: 100%; background: #111; color: #eee;
-               font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  button {
-    padding: 8px 14px; background: #2563eb; color: #fff;
-    border: 0; border-radius: 4px; font: 600 13px system-ui; cursor: pointer;
+  html, body { margin: 0; padding: 0; min-height: 100%; background: var(--bg); color: var(--text);
+               font: 14px/1.45 var(--sans); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .muted { color: var(--text-3); }
+  .spacer { flex: 1; }
+  svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75;
+          stroke-linecap: round; stroke-linejoin: round; }
+
+  .btn { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 7px;
+         height: 32px; padding: 0 11px; border: 1px solid transparent; border-radius: 6px;
+         background: transparent; color: var(--text-2); font: 500 13px/1 var(--sans);
+         white-space: nowrap; cursor: pointer; }
+  .btn:hover:not(:disabled, [aria-disabled="true"]) { background: var(--raised); color: var(--text); }
+  .btn:disabled, .btn[aria-disabled="true"] { opacity: .4; cursor: default; }
+  .btn.icon { width: 32px; padding: 0; }
+  .btn.outline { border-color: var(--line-2); color: var(--text); }
+  .btn.primary { background: #3d6ff0; color: #fff; font-weight: 600; }
+  .btn.primary:hover:not(:disabled) { background: #3361dc; color: #fff; }
+  .btn.danger { color: var(--danger); }
+  .btn.danger:hover:not(:disabled, [aria-disabled="true"]) { background: rgba(255, 87, 87, .12); color: #ffa3a3; }
+  .btn.link { color: var(--accent); }
+  kbd { padding: 2px 5px; border: 1px solid var(--line-2); border-radius: 4px; color: var(--text-3);
+        font: 500 11px/1 var(--sans); }
+
+  select, input[type="search"], input[type="password"], input[type="text"] {
+    height: 32px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 6px;
+    background: var(--panel); color: var(--text); font: 13px var(--sans);
   }
-  button:hover { background: #1d4ed8; }
-  button:disabled { opacity: .6; cursor: wait; }
-  button.ghost { background: transparent; color: #bbb; border: 1px solid #333; font-weight: 500; }
-  button.ghost:hover { background: #1a1a1a; color: #eee; }
-  button.danger { color: #f87171; border-color: #4a2323; }
-  button.danger:hover { background: #2a1414; color: #fca5a5; }
-  select, input[type="search"] {
-    background: #1a1a1a; color: #eee; border: 1px solid #333; border-radius: 4px;
-    padding: 6px 8px; font: inherit; font-size: 13px;
-  }
-  select:focus, input[type="search"]:focus { outline: none; border-color: #4a78d8; }
-  .err { background: #3b1f1f; color: #fbb; padding: 10px 12px; border-radius: 4px;
-         margin-top: 12px; white-space: pre-wrap; font-size: 13px; }
-  .muted { color: #888; }
+  select:focus-visible, input:focus-visible { outline: none; border-color: var(--accent);
+                                               box-shadow: 0 0 0 3px var(--accent-bg); }
+  input[list]::-webkit-calendar-picker-indicator { display: none !important; }
+  input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: #4f7ef5; cursor: pointer; }
+  input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: none; }
+  .err { margin: 0 0 12px; padding: 10px 12px; border: 1px solid rgba(255, 87, 87, .3); border-radius: 6px;
+         background: rgba(255, 87, 87, .08); color: #ffb4b4; font-size: 13px; white-space: pre-wrap; }
 
   /* ---- login ---- */
   #login { max-width: 360px; margin: 18vh auto 0; padding: 0 16px; }
-  #login h1 { font-size: 18px; margin: 0 0 6px; }
-  #login p { color: #888; margin: 0 0 18px; font-size: 13px; }
-  #login label { display: block; margin: 0 0 4px; color: #bbb; font-size: 12px; }
-  #login input {
-    display: block; width: 100%; margin-bottom: 12px;
-    background: #1a1a1a; color: #eee; border: 1px solid #333; border-radius: 4px;
-    padding: 8px 10px; font: inherit;
-  }
-  #login input:focus { outline: none; border-color: #4a78d8; }
-  #login button { width: 100%; padding: 11px; font-size: 14px; }
+  #login h1 { margin: 0 0 6px; font-size: 18px; }
+  #login p { margin: 0 0 20px; color: var(--text-2); font-size: 13px; }
+  #login label { display: block; margin: 0 0 6px; color: var(--text-2); font-size: 12px; }
+  #login input { display: block; width: 100%; height: 38px; margin-bottom: 14px; font-size: 14px; }
+  #login .btn { width: 100%; height: 40px; font-size: 14px; }
+  #login .err { margin: 14px 0 0; }
 
-  /* ---- dashboard ---- */
-  header { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center;
-           gap: 8px 14px; padding: 10px 16px; background: #111; border-bottom: 1px solid #222; }
-  header h1 { font-size: 15px; margin: 0; }
-  #until { color: #888; font-size: 13px; }
-  #conn { color: #fbb; font-size: 12px; }
-  .spacer { flex: 1; }
-  .tabs { display: flex; gap: 2px; }
-  .tab { background: transparent; color: #999; font-weight: 500; padding: 6px 10px; }
-  .tab:hover { background: #1a1a1a; color: #eee; }
-  .tab[aria-selected="true"] { background: #1d2433; color: #fff; }
-  .tab .n { margin-left: 4px; color: #888; font-weight: 400; font-variant-numeric: tabular-nums; }
+  /* ---- header ---- */
+  header { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center;
+           gap: 0 16px; min-height: 52px; padding: 0 20px; border-bottom: 1px solid var(--line);
+           background: rgba(17, 19, 23, .95); backdrop-filter: blur(10px); }
+  header h1 { margin: 0 6px 0 0; font-size: 14px; font-weight: 650; }
+  .tabs { display: flex; align-self: stretch; gap: 2px; }
+  .tab { position: relative; padding: 0 10px; border: 0; background: none; color: var(--text-2);
+         font: 500 13.5px var(--sans); cursor: pointer; }
+  .tab:hover { color: var(--text); }
+  .tab::after { content: ""; position: absolute; right: 8px; bottom: -1px; left: 8px; height: 2px;
+                border-radius: 2px 2px 0 0; }
+  .tab[aria-selected="true"] { color: var(--text); }
+  .tab[aria-selected="true"]::after { background: var(--accent); }
+  .tab .n { margin-left: 6px; color: var(--text-3); font-variant-numeric: tabular-nums; }
   .tab .n:empty { display: none; }
-  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
-          background: transparent; color: #888; border: 1px solid #333; border-radius: 999px;
-          font: 600 11px/16px ui-monospace, SFMono-Regular, monospace; letter-spacing: .04em; }
-  .chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #555; }
-  .chip:hover { background: #1a1a1a; color: #ccc; }
-  .chip.on { color: #fca5a5; border-color: #5b2020; }
-  .chip.on::before { background: #ef4444; box-shadow: 0 0 0 3px rgba(239, 68, 68, .2); }
-  #empty { color: #666; text-align: center; padding: 18vh 16px; }
-  #grid { display: grid; gap: 14px; padding: 16px;
-          grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); }
+  #conn { color: #ffb4b4; font-size: 12px; }
+  #until { color: var(--text-3); font-size: 12px; }
+  .chip { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 10px;
+          border: 1px solid var(--line-2); border-radius: 999px; background: none; color: var(--text-3);
+          font: 650 11px/1 var(--sans); letter-spacing: .06em; cursor: pointer; }
+  .chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #4b5260; }
+  .chip:hover { color: var(--text); }
+  .chip.on { border-color: rgba(255, 87, 87, .35); color: #ffb0b0; }
+  .chip.on::before { background: var(--tally); box-shadow: 0 0 0 3px rgba(255, 87, 87, .18); }
 
-  .tile { background: #181818; border: 1px solid #262626; border-radius: 6px; overflow: hidden;
+  /* ---- live: a wall of monitors ---- */
+  #empty { padding: 18vh 16px; color: var(--text-3); text-align: center; }
+  #grid { display: grid; gap: 16px; padding: 20px;
+          grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); }
+  .tile { overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
           cursor: zoom-in; }
-  .tile:hover { border-color: #3a3a3a; }
-  .screen { position: relative; aspect-ratio: 16 / 10; background: #000; overflow: hidden; }
-  .info { padding: 8px 10px 9px; min-width: 0; }
-  .name { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-  .name strong { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis;
-                 white-space: nowrap; }
-  .proto { flex: none; color: #9bb4ef; background: #1b2540; border-radius: 3px; padding: 0 5px;
-           font: 600 10px/16px ui-monospace, SFMono-Regular, monospace; text-transform: uppercase; }
-  .proto:empty { display: none; }
-  .badge { flex: none; border-radius: 3px; padding: 0 5px;
-           font: 600 10px/16px ui-monospace, SFMono-Regular, monospace; text-transform: uppercase; }
-  .badge.rec { color: #fca5a5; background: #3b1515; }
-  .badge.warn { color: #fcd34d; background: #3a2e12; }
-  /* The token's meta, one [key value] label per pair. */
-  .tags { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
-  .tags:empty { display: none; }
-  .info > .tags { margin-top: 5px; }
-  /* On a name line, labels give way well before the name does. */
-  .name .tags { flex-wrap: nowrap; flex-shrink: 4; overflow: hidden; }
-  .tag { display: inline-flex; flex: none; max-width: 100%; min-width: 0; overflow: hidden;
-         border: 1px solid #2d3b57; border-radius: 3px; font: 11px/16px ui-monospace, SFMono-Regular, monospace; }
-  .name .tag { flex: 0 1 auto; }
-  .tag > span { padding: 0 5px; white-space: nowrap; }
-  .tag > span:empty { display: none; }
-  .tag .k { flex: none; color: #8ea2c8; background: #1a2336; }
-  .tag .v { min-width: 0; max-width: 32ch; overflow: hidden; color: #e6e6e6; text-overflow: ellipsis; }
-  .meta { color: #888; font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis;
-          white-space: nowrap; }
+  .tile:hover { border-color: var(--line-2); }
+  .screen { position: relative; aspect-ratio: 16 / 10; overflow: hidden; background: #000; }
+  /* The camera's own REC light, on the picture. */
+  .osd { position: absolute; top: 8px; right: 8px; z-index: 2; display: inline-flex; align-items: center;
+         gap: 6px; height: 20px; padding: 0 7px; border-radius: 4px; background: rgba(0, 0, 0, .72);
+         color: #fff; font: 700 10.5px/1 var(--sans); letter-spacing: .08em; pointer-events: none; }
+  .osd::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--tally); }
+  .info { display: grid; gap: 4px; min-width: 0; padding: 10px 12px 11px; }
   .tile-status { position: absolute; inset: 0; display: flex; align-items: center;
                  justify-content: center; padding: 12px; text-align: center;
-                 color: #999; font-size: 12px; background: rgba(0,0,0,.6); pointer-events: none; }
-  .tile-status.error { color: #fbb; }
+                 color: var(--text-2); font-size: 12px; background: rgba(0, 0, 0, .6); pointer-events: none; }
+  .tile-status.error { color: #ffb4b4; }
 
   /* Display layout cribbed from index.html (and apache/guacamole-client):
      a table-cell centred inline-block with font-size: 0, which avoids the
@@ -110,74 +128,243 @@
   .display { display: inline-block; }
   .display * { position: relative; }
 
+  /* ---- a session's name line and the quiet facts under it ---- */
+  .name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .name strong { overflow: hidden; font-size: 14px; font-weight: 600; line-height: 20px;
+                 text-overflow: ellipsis; white-space: nowrap; }
+  .info .name { flex-wrap: wrap; row-gap: 4px; }
+  .sub { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-2);
+         font-size: 12px; line-height: 18px; }
+  .facts { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .facts > * + * { margin-left: 8px; }
+  .facts .file { color: var(--text-3); font: 11.5px var(--mono); }
+  .facts a { color: var(--accent); text-decoration: none; }
+  .facts a:hover { text-decoration: underline; }
+  .age { flex: none; margin-left: auto; padding-left: 8px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+  .proto { flex: none; padding: 0 5px; border-radius: 3px; background: #212a3c; color: #a3b8ee;
+           font: 650 10px/16px var(--sans); letter-spacing: .05em; text-transform: uppercase; }
+  .proto:empty { display: none; }
+  .status { display: inline-flex; flex: none; align-items: center; gap: 5px; font-size: 11px;
+            font-weight: 650; letter-spacing: .06em; white-space: nowrap; }
+  .status.rec { color: #ff9c9c; }
+  .status.rec::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--tally); }
+  .status.warn { color: var(--warn); font-size: 11.5px; letter-spacing: 0; }
+
+  /* The token's meta, one [key value] label per pair. */
+  .tags { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+  .tags:empty { display: none; }
+  /* On a one-line name, the name and its labels share the room: each gets
+     all it needs when that fits, and when both need more the name gets
+     three fifths, so a short name is never cut for the labels' sake. On a
+     tile the labels wrap under the name instead. */
+  .name > strong, .name > .open { flex: 3 1 0; max-width: max-content; }
+  .name > .tags { flex: 2 1 0; max-width: max-content; flex-wrap: nowrap; overflow: hidden; }
+  .info .name > strong, .info .name > .tags { flex: 0 1 auto; max-width: none; }
+  .info .name > .tags { flex-wrap: wrap; overflow: visible; }
+  .tag { display: inline-flex; flex: none; gap: 5px; max-width: 100%; min-width: 0; height: 20px;
+         padding: 0 7px; overflow: hidden; border-radius: 4px; background: rgba(255, 255, 255, .055);
+         box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .07); font: 12px/20px var(--sans); }
+  .name .tag { flex: 0 1 auto; }
+  .tag > span { white-space: nowrap; }
+  .tag > span:empty { display: none; }
+  .tag .k { flex: none; color: #8d97a8; }
+  .tag .v { min-width: 0; max-width: 32ch; overflow: hidden; color: var(--text); font-weight: 500;
+            text-overflow: ellipsis; }
+
   /* ---- recordings ---- */
-  #recs-view { padding: 14px 16px 40px; }
-  .panel { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 12px;
-           padding: 10px 12px; background: #161616; border: 1px solid #232323; border-radius: 6px; }
-  .panel label { color: #bbb; font-size: 13px; }
-  .panel select { margin-left: 6px; }
-  #rec-state { font-size: 13px; color: #bbb; }
-  #rec-state.on { color: #fca5a5; }
-  .note { color: #777; font-size: 12px; }
-  .usage { display: inline-flex; align-items: center; gap: 8px; color: #999; font-size: 12px;
-           min-width: 0; overflow-wrap: anywhere; }
-  .usage .bar { flex: none; width: 90px; height: 5px; overflow: hidden; border-radius: 3px; background: #262626; }
-  .usage .bar > span { display: block; height: 100%; background: #2563eb; }
-  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
-  .toolbar button { padding: 6px 12px; }
-  .toolbar button:disabled { opacity: .4; cursor: default; }
-  #rec-folder { max-width: 320px; }
-  #rec-search { flex: 1; min-width: 180px; max-width: 380px; }
-  .check { display: inline-flex; align-items: center; gap: 8px; margin-right: 6px; color: #bbb;
-           font-size: 13px; cursor: pointer; }
-  input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: #2563eb; cursor: pointer; }
+  #recs-view { padding: 18px 20px 48px; }
+  #recs-view.selecting { padding-bottom: 112px; }
+  .strip { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 18px;
+           padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+  .strip-label { font-size: 13px; font-weight: 500; }
+  .seg { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line-2); border-radius: 7px;
+         background: var(--bg); }
+  .seg button { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px;
+                border: 0; border-radius: 5px; background: none; color: var(--text-2);
+                font: 500 12.5px/1 var(--sans); cursor: pointer; }
+  .seg button:hover:not(:disabled) { color: var(--text); }
+  .seg button:disabled { cursor: default; }
+  .seg button[aria-pressed="true"] { background: var(--raised); color: var(--text);
+                                     box-shadow: inset 0 0 0 1px var(--line-2), 0 1px 2px rgba(0, 0, 0, .35); }
+  .seg.rec button[aria-pressed="true"]::before { content: ""; width: 6px; height: 6px; border-radius: 50%;
+                                                  background: var(--tally); }
+  .note { color: var(--text-3); font-size: 12px; }
+  .usage { display: inline-flex; align-items: center; gap: 10px; color: var(--text-2); font-size: 12px;
+           font-variant-numeric: tabular-nums; }
+  .usage .bar { flex: none; width: 120px; height: 4px; overflow: hidden; border-radius: 2px;
+                background: var(--line-2); }
+  .usage .bar > span { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+  .usage .dir { color: var(--text-3); font: 11.5px var(--mono); }
 
-  table.recs { width: 100%; border-collapse: collapse; font-size: 13px; }
-  .recs th { padding: 6px 8px; border-bottom: 1px solid #262626; color: #777; font-size: 12px;
-             font-weight: 500; text-align: left; white-space: nowrap; }
-  .recs td { padding: 7px 8px; border-bottom: 1px solid #1c1c1c; vertical-align: middle; }
-  .recs tbody tr:hover td { background: #151515; }
-  .recs tbody tr.sel td { background: #13203a; }
-  .c-check { width: 30px; }
-  .c-when, .c-len, .c-size, .c-from { white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .c-len, .c-size { text-align: right; }
+  /* Search and filters on the left, wrapping as filters pile up; the count
+     and the buttons keep to the first line, at the right. */
+  .toolbar { display: flex; align-items: flex-start; gap: 8px 16px; margin-bottom: 6px; }
+  .tb-main { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+  .tb-side { display: flex; flex: none; align-items: center; gap: 8px; }
+  .search { position: relative; flex: 0 1 340px; min-width: 200px; }
+  .search svg { position: absolute; top: 50%; left: 10px; color: var(--text-3); transform: translateY(-50%);
+                pointer-events: none; }
+  .search input { width: 100%; padding-left: 33px; }
+  #rec-total { margin-right: 4px; color: var(--text-3); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+
+  /* Filters: a keyword per field, set in a panel under the Filter button;
+     the ones set show beside it as chips. */
+  .fwrap { position: relative; flex: none; }
+  #filter-btn { gap: 6px; }
+  #filter-btn.on, #filter-btn[aria-expanded="true"] { border-color: rgba(126, 166, 255, .45); color: var(--text); }
+  #filter-btn.on svg { color: var(--accent); }
+  .badge { min-width: 18px; height: 18px; margin-right: -4px; padding: 0 5px; border-radius: 9px;
+           background: var(--accent); color: #0f1522; font: 700 11px/18px var(--sans); text-align: center;
+           font-variant-numeric: tabular-nums; }
+  #filter-chips { display: contents; }
+  .fchip { display: inline-flex; flex: none; align-items: stretch; max-width: 100%; height: 28px; overflow: hidden;
+           border: 1px solid rgba(126, 166, 255, .3); border-radius: 6px; background: var(--accent-bg);
+           font-size: 12.5px; }
+  .fchip button { display: inline-flex; align-items: center; min-width: 0; border: 0; background: none;
+                  color: var(--text); font: inherit; cursor: pointer; }
+  .fchip-edit { gap: 5px; padding: 0 4px 0 9px; }
+  .fchip .k { flex: none; color: var(--text-2); }
+  .fchip .v { min-width: 0; max-width: 220px; overflow: hidden; font-weight: 600; text-overflow: ellipsis;
+              white-space: nowrap; }
+  .fchip-x { justify-content: center; width: 26px; padding: 0; color: var(--text-2) !important; }
+  .fchip-x:hover { background: rgba(126, 166, 255, .16) !important; color: var(--text) !important; }
+  .fchip-x svg.i { width: 13px; height: 13px; }
+  .fchip button:focus-visible { outline-offset: -2px; }
+  .pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 9; display: flex; flex-direction: column;
+         width: 400px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--raised);
+         box-shadow: 0 18px 40px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .3); }
+  .pop-body { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 8px 14px;
+              min-height: 0; padding: 14px; overflow: auto; }
+  .pop-body label { max-width: 130px; overflow: hidden; color: var(--text-2); font-size: 12.5px;
+                    text-overflow: ellipsis; white-space: nowrap; }
+  .pop-body input { width: 100%; height: 30px; background: var(--bg); }
+  .pop-sec { grid-column: 1 / -1; margin: 4px 0 0; padding-top: 12px; border-top: 1px solid var(--line-2);
+             color: var(--text-3); font-size: 12px; font-weight: 500; }
+  .pop-foot { display: flex; flex: none; align-items: center; gap: 6px; padding: 10px 10px 10px 14px;
+              border-top: 1px solid var(--line-2); }
+  .pop-foot .hint { flex: 1; color: var(--text-3); font-size: 12px; }
+
+  /* Rows line up on their first line: every cell is top-aligned, and every
+     first line is 20px tall. */
+  table.recs { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+  .recs th { position: sticky; top: var(--header-h); z-index: 3; height: 36px; padding: 0 10px;
+             border-bottom: 1px solid var(--line); background: var(--bg); color: var(--text-3);
+             font-size: 12px; font-weight: 500; text-align: left; white-space: nowrap; }
+  .recs td { padding: 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .recs .c-check { width: 42px; padding-right: 4px; padding-left: 14px; user-select: none; }
+  .c-check input { display: block; margin-top: 2px; }
+  .recs th.c-check input { margin-top: 0; }
+  tr.rec { cursor: pointer; }
+  tr.rec:hover td { background: var(--hover); }
+  tr.rec.sel td { background: var(--accent-bg); }
+  tr.rec.sel td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
+  .c-when { width: 96px; color: var(--text); line-height: 20px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .c-when .sec { color: var(--text-3); }
+  .c-when.muted { color: var(--text-3); }
+  /* Session takes what the fixed-width columns leave; their text is cut
+     short rather than widen them. */
   .c-what { width: 100%; max-width: 0; }
-  .recs .name { cursor: pointer; }
-  .recs .name:hover strong { text-decoration: underline; }
-  .path { margin-top: 1px; overflow: hidden; color: #777; text-overflow: ellipsis; white-space: nowrap;
-          font: 12px/1.5 ui-monospace, SFMono-Regular, monospace; }
-  .path .target { color: #999; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
-  .path a { color: #9bb4ef; text-decoration: none; }
+  .c-target, .c-from, .c-file, .c-len, .c-size { color: var(--text-2); line-height: 20px; white-space: nowrap;
+                                                 font-variant-numeric: tabular-nums; }
+  .c-target { width: 210px; }
+  .c-from { width: 140px; }
+  .c-file { width: 290px; }
+  .clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .c-target .clip { width: 190px; }
+  .c-from .clip { width: 120px; }
+  /* The file's path under the recording directory. When it does not fit,
+     the middle of the name gives way (its date and target are in other
+     columns); the end, with the session id, stays, and the folders do too
+     unless they would leave it no room. */
+  .path { display: flex; width: 270px; overflow: hidden; font: 11.5px/20px var(--mono); }
+  .path > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .path .dir { flex: none; max-width: calc(100% - 17ch); }
+  .path .head { flex: 0 1 auto; min-width: 1ch; }
+  .path .head:empty { display: none; }
+  .path .tail { flex: none; }
+  .path a { color: var(--accent); text-decoration: none; }
   .path a:hover { text-decoration: underline; }
-  .c-act { white-space: nowrap; text-align: right; }
-  button.mini { margin-left: 4px; padding: 4px 8px; background: transparent; color: #bbb;
-                border: 1px solid #2c2c2c; font-size: 12px; font-weight: 500; }
-  button.mini:hover { background: #1f1f1f; color: #fff; }
-  button.mini.danger { color: #f87171; border-color: #3b1f1f; }
-  button.mini.danger:hover { background: #2a1414; color: #fca5a5; }
-  button.mini:disabled { opacity: .35; cursor: default; }
-  .empty { padding: 12vh 16px; color: #666; text-align: center; }
-  .more { padding: 14px; text-align: center; }
-  @media (max-width: 760px) {
-    .c-from, .c-size { display: none; }
-  }
+  .c-len { width: 78px; text-align: right; }
+  .c-size { width: 92px; text-align: right; }
+  .recs th.c-size, .recs td.c-size { padding-right: 16px; }
+  .recs .name { height: 20px; }
+  .open { min-width: 0; padding: 0; overflow: hidden; border: 0; background: none; color: var(--text);
+          font: 600 13.5px/20px var(--sans); text-align: left; text-overflow: ellipsis; white-space: nowrap;
+          cursor: pointer; }
+  tr.rec:hover .open { text-decoration: underline; text-decoration-color: var(--text-3); text-underline-offset: 3px; }
+  /* No page title: the Target column says where it went. A phone has no
+     room for that column and shows the target here instead. */
+  .open.untitled { color: var(--text-3); font-weight: 500; }
+  .open .alt { display: none; }
+  tr.day td { padding: 22px 10px 8px; cursor: default; }
+  tr.day:first-child td { padding-top: 14px; }
+  tr.day .c-check { cursor: pointer; }
+  .day-line { display: flex; align-items: baseline; gap: 10px; line-height: 20px; }
+  .day-name { font-size: 13px; font-weight: 650; }
+  .day-date { color: var(--text-3); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .day-n { margin-left: auto; padding-right: 6px; color: var(--text-3); font-size: 12px; }
+  .empty { padding: 12vh 16px; color: var(--text-3); text-align: center; }
+  .more { padding: 18px; text-align: center; }
 
-  /* ---- overlays: a focused session, the player ---- */
-  .overlay { position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column;
-             background: #000; }
+  /* What you can do with the selection, always in reach however far down
+     the list it was made. */
+  .bulk { position: fixed; right: 12px; bottom: 22px; left: 12px; z-index: 15; display: flex; align-items: center;
+          gap: 2px; width: fit-content; margin: 0 auto; padding: 6px; border: 1px solid var(--line-2);
+          border-radius: 12px; background: var(--raised);
+          box-shadow: 0 18px 40px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .3); animation: bulk-in .16s ease-out; }
+  @keyframes bulk-in { from { opacity: 0; transform: translateY(10px); } }
+  .bulk .count { padding: 0 6px 0 2px; font-size: 13px; font-weight: 600; white-space: nowrap;
+                 font-variant-numeric: tabular-nums; }
+  .bulk .sep { flex: none; width: 1px; height: 20px; margin: 0 6px; background: var(--line-2); }
+
+  /* ---- overlays: a watched session, the player ---- */
+  .overlay { position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column; background: #000; }
   #pov { z-index: 30; }
-  .overlay .bar { display: flex; align-items: center; gap: 12px; padding: 8px 14px;
-                  background: #111; border-bottom: 1px solid #222; min-width: 0; }
-  .overlay .bar .name { flex: 1; }
-  .overlay .bar .meta { flex: 0 1 auto; min-width: 0; margin: 0; }
-  .overlay .bar button { flex: none; }
+  .overlay .bar { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0;
+                  padding: 8px 12px 8px 18px; border-bottom: 1px solid var(--line); background: var(--bg); }
+  .heading { display: grid; flex: 1 1 320px; gap: 2px; min-width: 0; margin-right: 10px; }
+  .heading .age { margin-left: 4px; padding-left: 0; }
   #focus-stage { position: relative; flex: 1; overflow: hidden; }
   #pov-stage { position: relative; flex: 1; min-height: 0; }
 
   body.over::after { content: "Drop a .guac or .guac.gz recording to play it"; position: fixed; inset: 0;
                      z-index: 200; display: flex; align-items: center; justify-content: center;
-                     background: rgba(22, 33, 58, .88); color: #dbe4ff; font-size: 16px;
-                     pointer-events: none; }
+                     background: rgba(20, 30, 54, .9); color: #dbe4ff; font-size: 16px; pointer-events: none; }
+
+  /* Narrower windows let go of the columns that matter least first, so
+     Session keeps 260px or so. */
+  @media (max-width: 1250px) {
+    .c-size { display: none; }
+  }
+  @media (max-width: 1160px) {
+    .c-from { display: none; }
+  }
+  @media (max-width: 1020px) {
+    .c-file { display: none; }
+  }
+  @media (max-width: 760px) {
+    header, #recs-view { padding-right: 12px; padding-left: 12px; }
+    #grid { gap: 12px; padding: 12px; }
+    .c-target, .note, #rec-open .lbl, .bulk .lbl { display: none; }
+    .recs .c-when { width: 84px; }
+    .toolbar { flex-wrap: wrap; }
+    .tb-main { flex-basis: 100%; }
+    .tb-side { margin-left: auto; }
+    .search { flex: 1 1 160px; min-width: 0; }
+    .open.has-alt { color: var(--text); font-weight: 600; }
+    .open.has-alt .t { display: none; }
+    .open.has-alt .alt { display: inline; }
+    /* Too narrow to squeeze: the name keeps its room, labels go under it. */
+    .recs .name { flex-wrap: wrap; row-gap: 4px; height: auto; }
+    .recs .name > .open, .recs .name > .tags { flex: 0 1 auto; max-width: 100%; }
+    .recs .name > .tags { flex-wrap: wrap; overflow: visible; }
+    /* Two rows: the selection, then what to do with it. */
+    .bulk { flex-wrap: wrap; justify-content: center; }
+    .bulk .sep { flex-basis: 100%; height: 0; margin: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .bulk { animation: none; }
+  }
 </style>
 <script src="vendor/guacamole-common-js/guacamole-common.min.js"></script>
 <script src="hmac.js"></script>
@@ -185,19 +372,29 @@
 </head>
 <body>
 
+<svg width="0" height="0" style="position: absolute" aria-hidden="true">
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4"/><path d="m10.5 11 4.5 3-4.5 3z"/></symbol>
+  <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 5h16l-6 7.2V18l-4 2v-7.8z"/></symbol>
+</svg>
+
 <section id="login" hidden>
   <h1>guacweb admin</h1>
   <p>Sign in with the guacweb secret. It is hashed in the browser and only a one-time proof is sent.</p>
   <form id="login-form" autocomplete="off">
     <label for="secret">Secret</label>
     <input type="password" id="secret" required>
-    <button id="login-btn" type="submit">Sign in</button>
+    <button class="btn primary" id="login-btn" type="submit">Sign in</button>
     <div class="err" id="login-err" hidden></div>
   </form>
 </section>
 
 <section id="dash" hidden>
-  <header>
+  <header id="top">
     <h1>guacweb admin</h1>
     <nav class="tabs" role="tablist" aria-label="Views">
       <button class="tab" id="tab-live" type="button" role="tab">Live<span class="n" id="count"></span></button>
@@ -207,7 +404,7 @@
     <span class="spacer"></span>
     <button class="chip" id="rec-chip" type="button" hidden></button>
     <span id="until"></span>
-    <button class="ghost" id="logout">Sign out</button>
+    <button class="btn" id="logout" type="button">Sign out</button>
   </header>
 
   <div id="live-view">
@@ -216,64 +413,87 @@
   </div>
 
   <div id="recs-view" hidden>
-    <div class="panel">
-      <label>Record new sessions
-        <select id="rec-mode">
-          <option value="default">Default</option>
-          <option value="on">On</option>
-          <option value="off">Off</option>
-        </select>
-      </label>
-      <span id="rec-state"></span>
-      <span class="note">Changes apply to sessions that start from now on.</span>
+    <div class="strip">
+      <span class="strip-label" id="mode-label">Record new sessions</span>
+      <div class="seg" id="rec-mode" role="group" aria-labelledby="mode-label">
+        <button type="button" data-mode="default" aria-pressed="false">Default</button>
+        <button type="button" data-mode="on" aria-pressed="false">On</button>
+        <button type="button" data-mode="off" aria-pressed="false">Off</button>
+      </div>
+      <span class="note">Applies to sessions that start from now on.</span>
       <span class="spacer"></span>
-      <span class="usage" id="rec-usage-box" hidden><span class="bar"><span id="rec-meter"></span></span><span id="rec-usage"></span></span>
+      <span class="usage" id="rec-usage-box" hidden><span class="bar"><span id="rec-meter"></span></span><span id="rec-usage"></span><span class="dir" id="rec-dir"></span></span>
     </div>
+
     <div class="toolbar">
-      <select id="rec-folder" aria-label="Folder"><option value="all">All folders</option></select>
-      <input type="search" id="rec-search" placeholder="Filter by path, target, user, client, meta" aria-label="Filter">
-      <span class="spacer"></span>
-      <input type="file" id="rec-file" accept=".guac,.gz,application/gzip" hidden>
-      <button class="ghost" id="rec-open" type="button">Play a local file…</button>
-      <button class="ghost" id="rec-refresh" type="button">Refresh</button>
+      <div class="tb-main">
+        <label class="search"><svg class="i"><use href="#i-search"/></svg><input type="search" id="rec-search" placeholder="Search all fields" aria-label="Search recordings"></label>
+        <div class="fwrap">
+          <button class="btn outline" id="filter-btn" type="button" aria-expanded="false" aria-controls="filter-pop"><svg class="i"><use href="#i-filter"/></svg>Filter<span class="badge" id="filter-n" hidden></span></button>
+          <div class="pop" id="filter-pop" role="dialog" aria-label="Filter recordings" hidden>
+            <div class="pop-body" id="filter-fields"></div>
+            <div class="pop-foot">
+              <span class="hint">Matches part of a value, any case.</span>
+              <button class="btn" id="filter-clear" type="button">Clear all</button>
+              <button class="btn primary" id="filter-done" type="button">Done</button>
+            </div>
+          </div>
+        </div>
+        <span id="filter-chips"></span>
+        <button class="btn link" id="filter-reset" type="button" hidden>Clear all</button>
+      </div>
+      <div class="tb-side">
+        <span id="rec-total"></span>
+        <input type="file" id="rec-file" accept=".guac,.gz,application/gzip" hidden>
+        <button class="btn icon" id="rec-refresh" type="button" data-tip="Refresh" aria-label="Refresh"><svg class="i"><use href="#i-refresh"/></svg></button>
+        <button class="btn" id="rec-open" type="button" data-tip="Play a .guac or .guac.gz from this computer" aria-label="Play a file"><svg class="i"><use href="#i-file"/></svg><span class="lbl">Play a file…</span></button>
+      </div>
     </div>
-    <div class="toolbar">
-      <label class="check"><input type="checkbox" id="rec-all" aria-label="Select all shown"><span id="rec-sel"></span></label>
-      <button class="ghost" id="rec-dl-guac" type="button" disabled>Download .guac</button>
-      <button class="ghost" id="rec-dl-mp4" type="button" disabled>Download .mp4</button>
-      <button class="ghost danger" id="rec-del" type="button" disabled>Delete</button>
-      <span class="spacer"></span>
-      <button class="ghost danger" id="rec-del-all" type="button" disabled>Delete all…</button>
-    </div>
+
     <div class="err" id="rec-err" hidden></div>
     <table class="recs" id="rec-table" hidden>
       <thead><tr>
-        <th class="c-check"></th><th class="c-when">Started</th><th class="c-what">Recording</th>
-        <th class="c-from">From</th><th class="c-len">Length</th><th class="c-size">Size</th><th class="c-act"></th>
+        <th class="c-check"><input type="checkbox" id="rec-all" aria-label="Select all shown"></th>
+        <th class="c-when">Started</th><th class="c-what">Session</th><th class="c-target">Target</th>
+        <th class="c-from">From</th><th class="c-file">File</th><th class="c-len">Length</th><th class="c-size">Size</th>
       </tr></thead>
       <tbody id="rec-body"></tbody>
     </table>
-    <div class="empty" id="rec-empty" hidden></div>
-    <div class="more" id="rec-more" hidden><button class="ghost" id="rec-more-btn" type="button"></button></div>
+    <div class="empty" id="rec-empty" hidden><span id="rec-empty-text"></span> <button class="btn link" id="rec-empty-clear" type="button" hidden>Clear all</button></div>
+    <div class="more" id="rec-more" hidden><button class="btn outline" id="rec-more-btn" type="button"></button></div>
+
+    <div class="bulk" id="bulk" role="region" aria-label="Selected recordings" hidden>
+      <button class="btn icon" id="bulk-clear" type="button" data-tip="Clear selection (Esc)" aria-label="Clear selection"><svg class="i"><use href="#i-x"/></svg></button>
+      <span class="count" id="bulk-n"></span>
+      <button class="btn link" id="bulk-all" type="button"></button>
+      <span class="sep"></span>
+      <button class="btn" id="rec-dl-guac" type="button" aria-label="Download .guac"><svg class="i"><use href="#i-download"/></svg><span><span class="lbl">Download </span>.guac</span></button>
+      <button class="btn" id="rec-dl-mp4" type="button" aria-label="Download .mp4" data-tip="Convert to MP4 in this browser and download"><svg class="i"><use href="#i-download"/></svg><span><span class="lbl">Download </span>.mp4</span></button>
+      <button class="btn danger" id="rec-del" type="button"><svg class="i"><use href="#i-trash"/></svg>Delete</button>
+    </div>
   </div>
 </section>
 
 <div class="overlay" id="focus" hidden>
   <div class="bar">
-    <div class="name"><span class="proto" id="focus-proto"></span><strong id="focus-name"></strong><span class="tags" id="focus-tags"></span><span class="badge rec" id="focus-rec" hidden>REC</span></div>
-    <div class="meta" id="focus-meta"></div>
-    <button class="ghost" id="focus-close">Close (Esc)</button>
+    <div class="heading">
+      <div class="name"><span class="proto" id="focus-proto"></span><strong id="focus-name"></strong><span class="tags" id="focus-tags"></span><span class="status rec" id="focus-rec" hidden>REC</span></div>
+      <div class="sub" id="focus-meta"></div>
+    </div>
+    <button class="btn" id="focus-close" type="button">Close <kbd>Esc</kbd></button>
   </div>
   <div id="focus-stage"></div>
 </div>
 
 <div class="overlay" id="pov" hidden>
   <div class="bar">
-    <div class="name"><span class="proto" id="pov-proto"></span><strong id="pov-name"></strong><span class="tags" id="pov-tags"></span><span class="badge rec" id="pov-rec" hidden title="Still recording: this shows what was saved when you opened it">REC</span></div>
-    <div class="meta" id="pov-meta"></div>
-    <button class="ghost" id="pov-guac" type="button">Download .guac</button>
-    <button class="ghost" id="pov-mp4" type="button">Download .mp4</button>
-    <button class="ghost" id="pov-close" type="button">Close (Esc)</button>
+    <div class="heading">
+      <div class="name"><span class="proto" id="pov-proto"></span><strong id="pov-name"></strong><span class="tags" id="pov-tags"></span><span class="status rec" id="pov-rec" hidden data-tip="Still recording: this shows what was saved when you opened it">REC</span></div>
+      <div class="sub" id="pov-meta"></div>
+    </div>
+    <button class="btn" id="pov-guac" type="button"><svg class="i"><use href="#i-download"/></svg>Download .guac</button>
+    <button class="btn" id="pov-mp4" type="button" data-tip="Convert to MP4 in this browser and download"><svg class="i"><use href="#i-download"/></svg>Download .mp4</button>
+    <button class="btn" id="pov-close" type="button">Close <kbd>Esc</kbd></button>
   </div>
   <div id="pov-stage"></div>
 </div>
@@ -284,6 +504,7 @@
 (function () {
   const $ = (id) => document.getElementById(id);
   const P = window.guacwebPlayer;
+  P.tooltips(); // data-tip: quick tooltips instead of the browser's slow title ones
   const POLL_MS = 3000;
   const RETRY_MS = 5000;
   const REC_POLL_MS = 10000;
@@ -415,10 +636,15 @@
     clearTimeout(pollTimer);
   }
 
-  function fmtDateTime(d) {
-    const p = (n) => String(n).padStart(2, '0');
-    return d.getFullYear() + '/' + p(d.getMonth() + 1) + '/' + p(d.getDate()) +
-      ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  const pad2 = (n) => String(n).padStart(2, '0');
+
+  function fmtDay(d) {
+    return d.getFullYear() + '/' + pad2(d.getMonth() + 1) + '/' + pad2(d.getDate());
+  }
+
+  function fmtDateTime(d, seconds) {
+    return fmtDay(d) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) +
+      (seconds ? ':' + pad2(d.getSeconds()) : '');
   }
 
   function fmtDate(unix) { return fmtDateTime(new Date(unix * 1000)); }
@@ -479,7 +705,6 @@
       tiles.delete(id);
     }
     $('count').textContent = list.length ? String(list.length) : '';
-    $('tab-live').title = plural(list.length, 'open session');
     $('empty').hidden = list.length > 0;
   }
 
@@ -518,10 +743,36 @@
     return e;
   }
 
-  function badge(kind, text, title) {
-    const b = el('span', 'badge ' + kind, text);
-    if (title) b.title = title;
+  // A quick tooltip (tooltips() in player.js), or none.
+  function setTip(node, text) {
+    if (text) node.dataset.tip = text;
+    else delete node.dataset.tip;
+  }
+
+  function statusEl(kind, text, tip) {
+    const b = el('span', 'status ' + kind, text);
+    setTip(b, tip);
     return b;
+  }
+
+  // addFact appends a part to a line of facts, after a space, so copied text
+  // reads right; CSS widens the gap.
+  function addFact(facts, node) {
+    if (facts.childNodes.length) facts.append(' ');
+    facts.appendChild(node);
+  }
+
+  // paintSub fills the line of quiet facts under a name: each part (a
+  // string, or {text, cls}), then end, if any, after them.
+  function paintSub(box, parts, end) {
+    const sig = JSON.stringify([parts, end || '']);
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    const facts = el('span', 'facts');
+    for (const p of parts) addFact(facts, typeof p === 'string' ? el('span', '', p) : el('span', p.cls, p.text));
+    const kids = [facts];
+    if (end) kids.push(el('span', 'age', end));
+    box.replaceChildren(...kids);
   }
 
   // The token's meta, as [key value] labels in the token's order. No key
@@ -538,7 +789,8 @@
     box.replaceChildren(...pairs.map(([k, v]) => {
       const tag = el('span', 'tag');
       tag.append(el('span', 'k', k), el('span', 'v', v));
-      tag.title = k && v ? k + ': ' + v : k || v;
+      setTip(tag, k && v ? k + ': ' + v : k || v);
+      tag.setAttribute('data-tip-clip', ''); // only when cut off
       return tag;
     }));
   }
@@ -554,21 +806,29 @@
     middle.appendChild(t.holder);
     t.center.appendChild(middle);
     t.status = el('div', 'tile-status', 'Connecting…');
-    t.screen.append(t.center, t.status);
+    t.recEl = el('span', 'osd', 'REC');
+    t.recEl.hidden = true;
+    t.screen.append(t.center, t.status, t.recEl);
 
+    // Two lines under the picture: the name with its labels, then the facts.
     const info = el('div', 'info');
     const name = el('div', 'name');
     t.protoEl = el('span', 'proto');
     t.nameEl = el('strong');
-    t.recEl = badge('rec', 'REC');
-    t.recEl.hidden = true;
-    name.append(t.protoEl, t.nameEl, t.recEl);
-    t.tagsEl = el('div', 'tags');
-    t.metaEl = el('div', 'meta');
-    info.append(name, t.tagsEl, t.metaEl);
+    t.tagsEl = el('span', 'tags');
+    name.append(t.protoEl, t.nameEl, t.tagsEl);
+    t.metaEl = el('div', 'sub');
+    info.append(name, t.metaEl);
     t.el.append(t.screen, info);
+    t.el.tabIndex = 0;
+    t.el.setAttribute('role', 'button');
 
     t.el.addEventListener('click', () => openFocus(t));
+    t.el.addEventListener('keydown', (e) => {
+      if (e.target !== t.el || (e.key !== 'Enter' && e.key !== ' ')) return;
+      e.preventDefault();
+      openFocus(t);
+    });
     t.resizeObserver = new ResizeObserver(() => fit(t));
     t.resizeObserver.observe(t.screen);
 
@@ -692,7 +952,9 @@
   }
 
   function fmtDuration(ms) {
-    const m = Math.max(0, Math.floor(ms / 60000));
+    const s = Math.max(0, Math.floor(ms / 1000));
+    if (s < 60) return s + 's';
+    const m = Math.floor(s / 60);
     if (m < 60) return m + 'm';
     return Math.floor(m / 60) + 'h ' + (m % 60) + 'm';
   }
@@ -704,25 +966,28 @@
     return { name: s.title || target || s.protocol, target };
   }
 
-  function metaText(s) {
+  // What sits under a live session's name: where it goes and where from.
+  function sessionFacts(s) {
     const d = describe(s);
     const parts = [];
     if (s.title && d.target) parts.push(d.target);
-    parts.push('from ' + s.client);
-    parts.push(fmtDuration(Date.now() - Date.parse(s.started)));
+    if (s.client) parts.push('from ' + s.client);
     if (s.viewers > 1) parts.push(s.viewers + ' viewers');
-    return parts.join(' · ');
+    return parts;
   }
+
+  function sessionAge(s) { return fmtDuration(Date.now() - Date.parse(s.started)); }
 
   function paintInfo(t) {
     const s = t.info;
+    const name = describe(s).name;
     t.protoEl.textContent = s.protocol;
-    t.nameEl.textContent = describe(s).name;
+    t.nameEl.textContent = name;
     paintTags(t.tagsEl, s.meta);
-    t.metaEl.textContent = metaText(s);
+    paintSub(t.metaEl, sessionFacts(s), sessionAge(s));
+    setTip(t.metaEl, 'Started ' + fmtDateTime(new Date(s.started), true));
     t.recEl.hidden = !s.recording;
-    t.recEl.title = s.recording ? 'Recording to ' + s.recording : '';
-    t.el.title = new Date(s.started).toLocaleString();
+    t.el.setAttribute('aria-label', 'Watch ' + name + (s.recording ? ', recording' : ''));
     if (focused === t) paintFocus();
   }
 
@@ -733,9 +998,10 @@
     $('focus-proto').textContent = s.protocol;
     $('focus-name').textContent = describe(s).name;
     paintTags($('focus-tags'), s.meta);
-    $('focus-meta').textContent = metaText(s);
+    paintSub($('focus-meta'), sessionFacts(s), sessionAge(s));
+    setTip($('focus-meta'), 'Started ' + fmtDateTime(new Date(s.started), true));
     $('focus-rec').hidden = !s.recording;
-    $('focus-rec').title = s.recording ? 'Recording to ' + s.recording : '';
+    setTip($('focus-rec'), s.recording ? 'Recording to ' + s.recording : '');
   }
 
   function openFocus(t) {
@@ -769,10 +1035,11 @@
   let shown = [];            // recs that pass the filter, drawn or not
   const selected = new Set(); // paths, always a subset of shown
   const rows = new Map();    // path -> drawn row
+  const dayRows = new Map(); // day key -> drawn day heading
+  let dayPaths = new Map();  // day key -> paths shown that day, in list order
   let lastClicked = null;    // for shift-click ranges
   let recLimit = REC_PAGE;
-  let folder = 'all';        // 'all', 'top', or 'd:' + folder path
-  let folderSig = '';
+  let hasFolders = false;    // whether any recording is in a folder
   let recTimer = null;
   let recSeq = 0;
   let modeSaving = false;
@@ -787,6 +1054,9 @@
     selected.clear();
     for (const r of rows.values()) r.tr.remove();
     rows.clear();
+    for (const d of dayRows.values()) d.tr.remove();
+    dayRows.clear();
+    dayPaths = new Map();
     lastClicked = null;
     recLimit = REC_PAGE;
     loadErr = actionErr = '';
@@ -860,13 +1130,19 @@
     chip.hidden = false;
     chip.classList.toggle('on', !!st.enabled);
     chip.textContent = st.enabled ? 'REC' : 'REC off';
-    chip.title = (st.enabled ? 'New sessions are recorded.' : 'New sessions are not recorded.') + ' Click to see recordings.';
-    const sel = $('rec-mode');
-    const label = 'Default (' + (st.default ? 'on' : 'off') + (st.env ? ', from GUACWEB_RECORDING' : '') + ')';
-    if (sel.options[0].textContent !== label) sel.options[0].textContent = label;
-    if (!modeSaving && sel.value !== st.mode) sel.value = st.mode;
-    $('rec-state').textContent = st.enabled ? 'New sessions are recorded.' : 'New sessions are not recorded.';
-    $('rec-state').classList.toggle('on', !!st.enabled);
+    setTip(chip, (st.enabled ? 'New sessions are recorded.' : 'New sessions are not recorded.') + ' Click to see recordings.');
+    // While a change is being saved, show the mode asked for.
+    const mode = modeSaving || st.mode;
+    const seg = $('rec-mode');
+    seg.classList.toggle('rec', modeSaving ? mode === 'on' || (mode === 'default' && !!st.default) : !!st.enabled);
+    for (const b of seg.querySelectorAll('button[data-mode]')) {
+      if (b.dataset.mode === 'default') {
+        b.textContent = 'Default (' + (st.default ? 'on' : 'off') + ')';
+        setTip(b, st.env ? 'The default comes from GUACWEB_RECORDING' : 'Off unless GUACWEB_RECORDING=on');
+      }
+      b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+      b.disabled = !!modeSaving;
+    }
     paintUsage();
   }
 
@@ -876,23 +1152,25 @@
     if (!st || recUsage === null) { box.hidden = true; return; }
     box.hidden = false;
     const max = st.max_bytes || 0;
-    $('rec-usage').textContent = P.fmtBytes(recUsage) + (max > 0 ? ' of ' + P.fmtBytes(max) : '') + ' in ' + st.dir;
+    $('rec-usage').textContent = P.fmtBytes(recUsage) + (max > 0 ? ' of ' + P.fmtBytes(max) : '');
+    $('rec-dir').textContent = st.dir;
     $('rec-meter').parentNode.hidden = !(max > 0);
     $('rec-meter').style.width = (max > 0 ? Math.min(100, recUsage / max * 100) : 0) + '%';
-    box.title = max > 0
+    setTip(box, max > 0
       ? 'When recordings pass ' + P.fmtBytes(max) + ', the oldest are deleted (GUACWEB_RECORDING_MAX_SIZE).'
-      : 'No size limit (GUACWEB_RECORDING_MAX_SIZE=0).';
+      : 'No size limit (GUACWEB_RECORDING_MAX_SIZE=0).');
   }
 
-  $('rec-mode').addEventListener('change', async () => {
-    const sel = $('rec-mode');
-    modeSaving = true;
-    sel.disabled = true;
+  $('rec-mode').addEventListener('click', async (ev) => {
+    const b = ev.target.closest('button[data-mode]');
+    if (!b || modeSaving || !recSettings || b.dataset.mode === recSettings.mode) return;
+    modeSaving = b.dataset.mode;
+    paintSettings();
     try {
       const res = await fetch('/admin/recordings/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-        body: JSON.stringify({ mode: sel.value }),
+        body: JSON.stringify({ mode: modeSaving }),
       });
       let body = {};
       try { body = await res.json(); } catch (_) {}
@@ -904,7 +1182,6 @@
       setActionError('Cannot change recording: ' + (err.message || err));
     } finally {
       modeSaving = false;
-      sel.disabled = false;
       paintSettings();
     }
   });
@@ -916,61 +1193,236 @@
     return i < 0 ? '' : path.slice(0, i);
   }
 
-  // The folder picker lists every folder at every depth; a folder shows
-  // what is in it and in its subfolders.
+  // The Folder filter only shows once a recording is in a folder.
   function paintFolders() {
-    const counts = new Map();
-    let top = 0;
-    for (const e of recs) {
-      const dir = folderOf(e.path);
-      if (!dir) { top++; continue; }
-      let acc = '';
-      for (const part of dir.split('/')) {
-        acc = acc ? acc + '/' + part : part;
-        counts.set(acc, (counts.get(acc) || 0) + 1);
-      }
-    }
-    // Keep the folder picked even once it is empty, so the view holds still.
-    if (folder.startsWith('d:') && !counts.has(folder.slice(2))) counts.set(folder.slice(2), 0);
-    const opts = [['all', 'All folders (' + recs.length + ')']];
-    if (counts.size || folder === 'top') opts.push(['top', 'Top level only (' + top + ')']);
-    for (const f of [...counts.keys()].sort()) opts.push(['d:' + f, f + '/ (' + counts.get(f) + ')']);
-    const sel = $('rec-folder');
-    const sig = JSON.stringify(opts);
-    if (sig !== folderSig) {
-      folderSig = sig;
-      sel.replaceChildren(...opts.map(([v, text]) => {
-        const o = el('option', '', text);
-        o.value = v;
-        return o;
-      }));
-    }
-    sel.value = folder;
+    hasFolders = recs.some((e) => e.path.includes('/'));
   }
 
-  function setFolder(v) {
-    folder = v;
+  // The search box looks in every field, a filter in one. Both match part of
+  // a value, in any case, and a recording shows when it passes them all.
+  const FIELDS = [
+    { key: 'title', label: 'Title', get: (e) => e.meta && e.meta.title },
+    { key: 'target', label: 'Target', get: (e) => e.meta && describe(e.meta).target },
+    { key: 'protocol', label: 'Protocol', get: (e) => e.meta && e.meta.protocol },
+    { key: 'client', label: 'From', get: (e) => e.meta && e.meta.client },
+    { key: 'folder', label: 'Folder', get: (e) => folderOf(e.path) && folderOf(e.path) + '/' },
+    { key: 'file', label: 'File', get: (e) => e.path }, // the path under the recording directory
+  ];
+  const filters = new Map(); // field key -> keyword; a meta key's field is 'meta:' + key
+  let popOpen = false;
+
+  function fieldFor(key) {
+    if (!key.startsWith('meta:')) return FIELDS.find((f) => f.key === key) || null;
+    const k = key.slice(5);
+    return {
+      key, label: k, meta: true,
+      get: (e) => {
+        const mm = e.meta && e.meta.meta;
+        return mm && typeof mm === 'object' && Object.prototype.hasOwnProperty.call(mm, k) ? String(mm[k]) : '';
+      },
+    };
+  }
+
+  // The fields to filter on: the built-in ones, then each meta key the
+  // recordings carry, the most used first.
+  function filterFields() {
+    const uses = new Map();
+    for (const e of recs) for (const [k] of metaPairs(e.meta && e.meta.meta)) if (k) uses.set(k, (uses.get(k) || 0) + 1);
+    for (const key of filters.keys()) if (key.startsWith('meta:') && !uses.has(key.slice(5))) uses.set(key.slice(5), 0);
+    const keys = [...uses.keys()].sort((a, b) => uses.get(b) - uses.get(a)); // stable: ties keep first-seen order
+    return FIELDS.filter((f) => f.key !== 'folder' || hasFolders || filters.has('folder'))
+      .concat(keys.map((k) => fieldFor('meta:' + k)));
+  }
+
+  function setFilter(key, value) {
+    const v = String(value || '').trim();
+    if (v) filters.set(key, v);
+    else filters.delete(key);
     recLimit = REC_PAGE;
-    paintFolders();
+    paintChips();
     paintRecordings();
   }
 
-  $('rec-folder').addEventListener('change', () => setFolder($('rec-folder').value));
-  $('rec-search').addEventListener('input', () => { recLimit = REC_PAGE; paintRecordings(); });
+  // Clear all: every filter, and the search too.
+  function clearFilters() {
+    filters.clear();
+    $('rec-search').value = '';
+    for (const input of $('filter-fields').querySelectorAll('input')) input.value = '';
+    recLimit = REC_PAGE;
+    paintChips();
+    paintRecordings();
+  }
+
+  // The filters set, as chips beside the Filter button: a chip opens its
+  // field, its × drops it.
+  function paintChips() {
+    const order = filterFields().map((f) => f.key);
+    const set = [...filters].sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
+    $('filter-chips').replaceChildren(...set.map(([key, want]) => {
+      const f = fieldFor(key);
+      const edit = el('button', 'fchip-edit');
+      edit.type = 'button';
+      edit.dataset.key = key;
+      const v = el('span', 'v', want);
+      setTip(v, want);
+      v.setAttribute('data-tip-clip', '');
+      edit.append(el('span', 'k', f.label + ':'), v);
+      const x = el('button', 'fchip-x');
+      x.type = 'button';
+      x.dataset.key = key;
+      x.setAttribute('aria-label', 'Remove the ' + f.label + ' filter');
+      x.innerHTML = '<svg class="i"><use href="#i-x"/></svg>';
+      const chip = el('span', 'fchip');
+      chip.append(edit, x);
+      return chip;
+    }));
+    $('filter-n').textContent = String(set.length);
+    $('filter-n').hidden = !set.length;
+    $('filter-btn').classList.toggle('on', set.length > 0);
+    $('filter-btn').setAttribute('aria-label', set.length ? 'Filter, ' + plural(set.length, 'filter') + ' set' : 'Filter');
+    $('filter-reset').hidden = !set.length;
+  }
+
+  // The panel: a line per field, offering the values the recordings have.
+  function buildFilterFields() {
+    const kids = [];
+    let metaHead = false;
+    filterFields().forEach((f, i) => {
+      if (f.meta && !metaHead) {
+        metaHead = true;
+        kids.push(el('h3', 'pop-sec', 'Meta'));
+      }
+      const id = 'ff-' + i;
+      const label = el('label', '', f.label);
+      label.htmlFor = id;
+      setTip(label, f.label);
+      label.setAttribute('data-tip-clip', '');
+      const input = el('input');
+      input.type = 'text';
+      input.id = id;
+      input.dataset.key = f.key;
+      input.value = filters.get(f.key) || '';
+      input.placeholder = 'Any';
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      kids.push(label, input);
+      const values = new Set();
+      for (const e of recs) {
+        const v = f.get(e);
+        if (v) values.add(String(v));
+      }
+      if (values.size && values.size <= 500) {
+        const list = el('datalist');
+        list.id = id + '-values';
+        for (const v of [...values].sort((a, b) => a.localeCompare(b))) {
+          const o = el('option');
+          o.value = v;
+          list.appendChild(o);
+        }
+        input.setAttribute('list', list.id);
+        kids.push(list);
+      }
+    });
+    $('filter-fields').replaceChildren(...kids);
+  }
+
+  // Under the button, kept inside the window.
+  function placeFilters() {
+    const pop = $('filter-pop');
+    const b = $('filter-btn').getBoundingClientRect();
+    const w = Math.min(400, innerWidth - 24);
+    pop.style.width = w + 'px';
+    pop.style.left = Math.min(0, innerWidth - 12 - w - b.left) + 'px';
+    pop.style.maxHeight = Math.max(220, innerHeight - b.bottom - 18) + 'px';
+  }
+
+  function openFilters(key) {
+    buildFilterFields();
+    popOpen = true;
+    $('filter-pop').hidden = false;
+    $('filter-btn').setAttribute('aria-expanded', 'true');
+    placeFilters();
+    const inputs = [...$('filter-fields').querySelectorAll('input')];
+    const input = inputs.find((n) => n.dataset.key === key) || inputs[0];
+    if (input) { input.focus(); input.select(); }
+  }
+
+  function closeFilters(refocus) {
+    if (!popOpen) return;
+    popOpen = false;
+    $('filter-pop').hidden = true;
+    $('filter-btn').setAttribute('aria-expanded', 'false');
+    if (refocus) $('filter-btn').focus();
+  }
+
+  // Typing filters as it goes, but not halfway through composing a word in
+  // an input method (Zhuyin, Pinyin…).
+  const onSearch = () => { recLimit = REC_PAGE; paintRecordings(); };
+  $('rec-search').addEventListener('input', (ev) => { if (!ev.isComposing) onSearch(); });
+  $('rec-search').addEventListener('compositionend', onSearch);
+  const onField = (ev) => {
+    const input = ev.target.closest('input[data-key]');
+    if (input && !ev.isComposing) setFilter(input.dataset.key, input.value);
+  };
+  $('filter-fields').addEventListener('input', onField);
+  $('filter-fields').addEventListener('compositionend', onField);
+  $('filter-fields').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); closeFilters(true); }
+  });
+  $('filter-btn').addEventListener('click', () => { if (popOpen) closeFilters(true); else openFilters(); });
+  $('filter-done').addEventListener('click', () => closeFilters(true));
+  $('filter-clear').addEventListener('click', () => {
+    clearFilters();
+    const first = $('filter-fields').querySelector('input');
+    if (first) first.focus();
+  });
+  $('filter-reset').addEventListener('click', () => { clearFilters(); $('filter-btn').focus(); });
+  $('rec-empty-clear').addEventListener('click', () => { clearFilters(); $('rec-search').focus(); });
+  $('filter-chips').addEventListener('click', (ev) => {
+    const x = ev.target.closest('.fchip-x');
+    if (x) {
+      const i = [...$('filter-chips').querySelectorAll('.fchip-x')].indexOf(x);
+      const input = [...$('filter-fields').querySelectorAll('input')].find((n) => n.dataset.key === x.dataset.key);
+      if (input) input.value = '';
+      setFilter(x.dataset.key, '');
+      const rest = [...$('filter-chips').querySelectorAll('.fchip-x')];
+      (rest[Math.min(i, rest.length - 1)] || $('filter-btn')).focus();
+      return;
+    }
+    const edit = ev.target.closest('.fchip-edit');
+    if (edit) openFilters(edit.dataset.key);
+  });
+  // A click or a Tab anywhere else closes the panel.
+  document.addEventListener('pointerdown', (ev) => {
+    if (popOpen && !ev.target.closest('#filter-pop, #filter-btn, #filter-chips')) closeFilters(false);
+  }, true);
+  $('filter-pop').addEventListener('focusout', (ev) => {
+    const to = ev.relatedTarget;
+    if (popOpen && to && !to.closest('#filter-pop, #filter-btn, #filter-chips')) closeFilters(false);
+  });
+  window.addEventListener('resize', () => { if (popOpen) placeFilters(); });
+
+  const haystacks = new WeakMap(); // recording -> its fields in one string, for the search box
 
   function searchText(e) {
-    const m = e.meta || {};
-    return [e.path, m.protocol, m.title, m.hostname, m.port, m.username, m.client, m.session,
-      ...metaPairs(m.meta).flat()].filter(Boolean).join(' ').toLowerCase();
+    let text = haystacks.get(e);
+    if (text === undefined) {
+      const m = e.meta || {};
+      text = [e.path, m.protocol, m.title, m.hostname, m.port, m.username, m.client, m.session,
+        ...metaPairs(m.meta).flat()].filter(Boolean).join(' ').toLowerCase();
+      haystacks.set(e, text);
+    }
+    return text;
   }
 
   function filterRecordings() {
     const terms = $('rec-search').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const want = folder.startsWith('d:') ? folder.slice(2) : null;
+    const checks = [...filters].map(([key, want]) => [fieldFor(key), want.toLowerCase()]).filter(([f]) => f);
     return recs.filter((e) => {
-      const dir = folderOf(e.path);
-      if (folder === 'top' && dir) return false;
-      if (want !== null && dir !== want && !dir.startsWith(want + '/')) return false;
+      for (const [f, want] of checks) {
+        const v = f.get(e);
+        if (!v || !String(v).toLowerCase().includes(want)) return false;
+      }
       if (terms.length) {
         const text = searchText(e);
         for (const t of terms) if (!text.includes(t)) return false;
@@ -980,17 +1432,13 @@
   }
 
   function filtering() {
-    return folder !== 'all' || !!$('rec-search').value.trim();
+    return filters.size > 0 || !!$('rec-search').value.trim();
   }
 
   // ------------------------------------------------------------------ list
 
-  const ROW_ACTIONS = [
-    ['play', 'Play', 'Play this recording'],
-    ['guac', '.guac', 'Download as .guac'],
-    ['mp4', '.mp4', 'Convert to MP4 in this browser and download it'],
-    ['del', 'Delete', 'Delete this recording'],
-  ];
+  // A recording opens when its row is clicked; downloading and deleting
+  // work on the selection, from the bar that shows while there is one.
 
   function recStarted(e) {
     return new Date(e.meta && e.meta.started ? e.meta.started : e.modified);
@@ -1007,9 +1455,46 @@
     return { ms: Date.parse(e.modified) - start, approx: true };
   }
 
+  // Recordings are grouped by the day they started, in this browser's time.
+  function dayKey(d) { return fmtDay(d); }
+
+  const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  function dayName(d) {
+    const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const ago = Math.round((midnight(new Date()) - midnight(d)) / 86400000);
+    return ago === 0 ? 'Today' : ago === 1 ? 'Yesterday' : WEEKDAYS[d.getDay()];
+  }
+
+  function createDayRow(key) {
+    const d = { key };
+    d.tr = el('tr', 'day');
+    d.tr.dataset.day = key;
+    const tdCheck = el('td', 'c-check');
+    d.check = el('input');
+    d.check.type = 'checkbox';
+    tdCheck.appendChild(d.check);
+    const td = el('td');
+    td.colSpan = 7;
+    const line = el('div', 'day-line');
+    d.name = el('span', 'day-name');
+    d.date = el('span', 'day-date');
+    d.n = el('span', 'day-n');
+    line.append(d.name, d.date, d.n);
+    td.appendChild(line);
+    d.tr.append(tdCheck, td);
+    return d;
+  }
+
+  function fillDayRow(d, date, n) {
+    d.name.textContent = dayName(date);
+    d.date.textContent = fmtDay(date);
+    d.n.textContent = plural(n, 'recording');
+    d.check.setAttribute('aria-label', 'Select all ' + plural(n, 'recording') + ' from ' + fmtDay(date));
+  }
+
   function createRow(path) {
     const r = { path, sig: '' };
-    r.tr = el('tr');
+    r.tr = el('tr', 'rec');
     r.tr.dataset.path = path;
     const tdCheck = el('td', 'c-check');
     r.check = el('input');
@@ -1018,65 +1503,85 @@
     tdCheck.appendChild(r.check);
     r.when = el('td', 'c-when');
     r.what = el('td', 'c-what');
+    r.target = el('td', 'c-target');
     r.from = el('td', 'c-from');
+    r.file = el('td', 'c-file');
     r.len = el('td', 'c-len');
     r.size = el('td', 'c-size');
-    const act = el('td', 'c-act');
-    for (const [a, text, title] of ROW_ACTIONS) {
-      const b = el('button', 'mini' + (a === 'del' ? ' danger' : ''), text);
-      b.type = 'button';
-      b.dataset.act = a;
-      b.title = title;
-      act.appendChild(b);
-      if (a === 'del') r.del = b;
-    }
-    r.tr.append(tdCheck, r.when, r.what, r.from, r.len, r.size, act);
+    r.target.appendChild(el('div', 'clip'));
+    r.from.appendChild(el('div', 'clip'));
+    r.file.appendChild(el('div', 'path'));
+    // Text cut off in these shows in full in a tooltip.
+    for (const td of [r.target, r.from, r.file]) td.setAttribute('data-tip-clip', '');
+    r.tr.append(tdCheck, r.when, r.what, r.target, r.from, r.file, r.len, r.size);
     return r;
   }
 
   function fillRow(r, e) {
     const m = e.meta;
     const started = recStarted(e);
-    r.when.textContent = fmtDateTime(started);
-    r.when.title = (m ? 'Started ' : 'File last written ') + started.toLocaleString();
+    r.when.replaceChildren(pad2(started.getHours()) + ':' + pad2(started.getMinutes()),
+      el('span', 'sec', ':' + pad2(started.getSeconds())));
+    setTip(r.when, m ? '' : 'No session details: this is when the file was last written');
     r.when.classList.toggle('muted', !m);
 
+    // The protocol, the name (a button, so the keyboard can open it too),
+    // then its labels. The name is the page title; a recording without its
+    // details goes by its file name.
     const d = m ? describe(m) : null;
+    const target = (d && d.target) || '';
+    const untitled = !!m && !m.title;
+    const name = !m ? P.baseName(e.path) : m.title || 'Untitled';
     const line = el('div', 'name');
-    line.title = 'Play';
-    if (m && m.protocol) line.appendChild(el('span', 'proto', m.protocol));
-    line.appendChild(el('strong', '', (d && d.name) || P.baseName(e.path)));
+    line.appendChild(el('span', 'proto', (m && m.protocol) || ''));
+    const open = el('button', 'open' + (untitled ? ' untitled' : ''));
+    open.type = 'button';
+    open.appendChild(el('span', 't', name));
+    if (untitled && target) {
+      open.classList.add('has-alt');
+      open.appendChild(el('span', 'alt', target));
+    }
+    open.setAttribute('aria-label', 'Play ' + (untitled ? target || 'untitled recording' : name));
+    setTip(open, untitled ? '' : name);
+    open.setAttribute('data-tip-clip', '');
+    line.appendChild(open);
     const tags = el('span', 'tags');
     paintTags(tags, m && m.meta);
     line.appendChild(tags);
-    if (e.active) line.appendChild(badge('rec', 'REC', 'Still recording: playing it shows what is saved so far'));
-    else if (m && !m.ended) line.appendChild(badge('warn', 'Interrupted', 'guacweb stopped before this session ended; it plays up to where it stopped'));
-    if (m && m.error) line.appendChild(badge('warn', 'Stopped early', m.error));
+    if (e.active) line.appendChild(statusEl('rec', 'REC', 'Still recording: playing it shows what is saved so far'));
+    else if (m && !m.ended) line.appendChild(statusEl('warn', 'Interrupted', 'guacweb stopped before this session ended; it plays up to where it stopped'));
+    if (m && m.error) line.appendChild(statusEl('warn', 'Stopped early', m.error));
+    r.what.replaceChildren(line);
 
-    // The path, with each folder a link that filters to it.
-    const sub = el('div', 'path');
-    if (m && m.title && d.target) sub.append(el('span', 'target', d.target), '  ');
-    const parts = e.path.split('/');
+    r.target.firstChild.textContent = target;
+    setTip(r.target, target);
+
+    const client = (m && m.client) || '';
+    r.from.firstChild.textContent = client;
+    setTip(r.from, client);
+
+    // The file: each folder on the way a link that filters to it, then the
+    // name, its last 16 characters (the session id and extension) kept
+    // whole.
+    const dir = folderOf(e.path);
+    const crumbs = el('span', 'dir');
     let acc = '';
-    for (let i = 0; i < parts.length - 1; i++) {
-      acc = acc ? acc + '/' + parts[i] : parts[i];
-      const a = el('a', '', parts[i]);
+    for (const part of dir ? dir.split('/') : []) {
+      acc = acc ? acc + '/' + part : part;
+      const a = el('a', '', part);
       a.href = '#recordings';
       a.dataset.folder = acc;
-      a.title = 'Show only ' + acc + '/';
-      sub.append(a, '/');
+      crumbs.append(a, '/');
     }
-    sub.append(parts[parts.length - 1]);
-    sub.title = e.path;
-    r.what.replaceChildren(line, sub);
-
-    r.from.textContent = (m && m.client) || '';
+    const base = P.baseName(e.path);
+    const cut = Math.max(0, base.length - 16);
+    const parts = [el('span', 'head', base.slice(0, cut)), el('span', 'tail', base.slice(cut))];
+    r.file.firstChild.replaceChildren(...(dir ? [crumbs] : []), ...parts);
+    setTip(r.file, e.path);
     const len = recLength(e);
     r.len.textContent = len ? (len.approx ? '≈ ' : '') + P.fmtTime(len.ms) : '';
-    r.len.title = len && len.approx ? 'Until the last write' : '';
+    setTip(r.len, len && len.approx ? 'Until the last write' : '');
     r.size.textContent = P.fmtBytes(e.size);
-    r.del.disabled = !!e.active;
-    r.del.title = e.active ? 'Still recording: it can be deleted once the session ends' : 'Delete this recording';
   }
 
   function paintRecordings() {
@@ -1084,32 +1589,57 @@
     const inView = new Set(shown.map((e) => e.path));
     for (const p of selected) if (!inView.has(p)) selected.delete(p);
 
+    const dayOf = new Map();
+    dayPaths = new Map();
+    for (const e of shown) {
+      const k = dayKey(recStarted(e));
+      dayOf.set(e.path, k);
+      if (!dayPaths.has(k)) dayPaths.set(k, []);
+      dayPaths.get(k).push(e.path);
+    }
+
     // Rows are kept per path and only redrawn when they change, so a refresh
-    // never yanks a button from under the pointer.
+    // never yanks a row from under the pointer. Each day gets a heading.
     const drawn = shown.slice(0, recLimit);
     const body = $('rec-body');
-    const keep = new Set();
-    let prev = null;
+    const keep = new Set(), keepDays = new Set();
+    let prev = null, lastDay = null;
+    const place = (tr) => {
+      const at = prev ? prev.nextSibling : body.firstChild;
+      if (at !== tr) body.insertBefore(tr, at);
+      prev = tr;
+    };
     for (const e of drawn) {
+      const k = dayOf.get(e.path);
+      if (k !== lastDay) {
+        lastDay = k;
+        let d = dayRows.get(k);
+        if (!d) { d = createDayRow(k); dayRows.set(k, d); }
+        fillDayRow(d, recStarted(e), dayPaths.get(k).length);
+        keepDays.add(k);
+        place(d.tr);
+      }
       keep.add(e.path);
       let r = rows.get(e.path);
       if (!r) { r = createRow(e.path); rows.set(e.path, r); }
       const sig = JSON.stringify(e);
       if (r.sig !== sig || e.active) { fillRow(r, e); r.sig = sig; }
-      const at = prev ? prev.nextSibling : body.firstChild;
-      if (at !== r.tr) body.insertBefore(r.tr, at);
-      prev = r.tr;
+      place(r.tr);
     }
     for (const [p, r] of rows) {
       if (!keep.has(p)) { r.tr.remove(); rows.delete(p); }
     }
+    for (const [k, d] of dayRows) {
+      if (!keepDays.has(k)) { d.tr.remove(); dayRows.delete(k); }
+    }
 
-    const empty = $('rec-empty');
-    if (!recLoaded) empty.textContent = 'Loading…';
+    const empty = $('rec-empty'), emptyText = $('rec-empty-text');
+    if (!recLoaded) emptyText.textContent = 'Loading…';
     else if (!recs.length) {
-      empty.textContent = 'No recordings yet.' +
-        (recSettings && !recSettings.enabled ? ' Recording is off; turn it on above to record new sessions.' : '');
-    } else empty.textContent = 'No recordings match this filter.';
+      emptyText.textContent = 'No recordings yet.' +
+        (recSettings && !recSettings.enabled ? ' Recording is off: set Record new sessions to On to record the sessions that start next.' : '');
+    } else emptyText.textContent = 'No recordings match.';
+    $('rec-empty-clear').hidden = !(recLoaded && recs.length && !shown.length);
     empty.hidden = recLoaded && shown.length > 0;
     $('rec-table').hidden = !shown.length;
 
@@ -1117,8 +1647,9 @@
     $('rec-more').hidden = more <= 0;
     if (more > 0) $('rec-more-btn').textContent = 'Show ' + Math.min(more, REC_PAGE) + ' more (' + more + ' not shown)';
     $('rec-count').textContent = recLoaded && recs.length ? String(recs.length) : '';
-    $('rec-del-all').textContent = filtering() ? 'Delete all matching…' : 'Delete all…';
-    $('rec-del-all').disabled = !shown.some((e) => !e.active);
+    $('rec-total').textContent = !recLoaded || !recs.length ? ''
+      : shown.length === recs.length ? plural(recs.length, 'recording')
+      : shown.length + ' of ' + plural(recs.length, 'recording');
     paintSelection();
   }
 
@@ -1133,18 +1664,29 @@
       r.check.checked = on;
       r.tr.classList.toggle('sel', on);
     }
+    for (const [k, d] of dayRows) {
+      const paths = dayPaths.get(k) || [];
+      let n = 0;
+      for (const p of paths) if (selected.has(p)) n++;
+      d.check.checked = n > 0 && n === paths.length;
+      d.check.indeterminate = n > 0 && n < paths.length;
+    }
     const n = selected.size;
     const all = $('rec-all');
     all.checked = n > 0 && n === shown.length;
     all.indeterminate = n > 0 && n < shown.length;
     all.disabled = !shown.length;
-    $('rec-sel').textContent = n ? n + ' selected'
-      : shown.length === recs.length ? plural(recs.length, 'recording')
-      : shown.length + ' of ' + plural(recs.length, 'recording');
-    $('rec-dl-guac').disabled = $('rec-dl-mp4').disabled = !n;
+
+    $('bulk').hidden = !n;
+    $('recs-view').classList.toggle('selecting', n > 0);
+    $('bulk-n').textContent = n > 1 && n === shown.length ? 'All ' + n + ' selected' : n + ' selected';
+    $('bulk-all').hidden = n === shown.length;
+    $('bulk-all').textContent = 'Select all ' + shown.length;
     let deletable = false;
     for (const p of selected) if (!isActive(p)) { deletable = true; break; }
-    $('rec-del').disabled = !deletable;
+    // It stays focusable when it cannot act, so its tooltip can say why.
+    $('rec-del').setAttribute('aria-disabled', String(!deletable));
+    setTip($('rec-del'), deletable ? '' : 'Recordings still in progress cannot be deleted');
   }
 
   // Selected paths, in list order.
@@ -1165,43 +1707,54 @@
     paintSelection();
   }
 
-  $('rec-all').addEventListener('change', () => {
-    if ($('rec-all').checked) for (const e of shown) selected.add(e.path);
+  function selectAll(on) {
+    if (on) for (const e of shown) selected.add(e.path);
     else selected.clear();
     paintSelection();
-  });
+  }
+
+  $('rec-all').addEventListener('change', () => selectAll($('rec-all').checked));
+  $('bulk-all').addEventListener('click', () => selectAll(true));
+  $('bulk-clear').addEventListener('click', () => selectAll(false));
 
   $('rec-body').addEventListener('click', (ev) => {
     const tr = ev.target.closest('tr');
     if (!tr) return;
+    const inCheck = !!ev.target.closest('.c-check');
+    if (tr.dataset.day) {
+      // The day's box selects the whole day, or clears it if it was all in.
+      if (!inCheck) return;
+      const paths = dayPaths.get(tr.dataset.day) || [];
+      const on = !paths.every((p) => selected.has(p));
+      for (const p of paths) { if (on) selected.add(p); else selected.delete(p); }
+      paintSelection();
+      return;
+    }
     const path = tr.dataset.path;
     const a = ev.target.closest('a[data-folder]');
     if (a) {
       ev.preventDefault();
-      setFolder('d:' + a.dataset.folder);
+      setFilter('folder', a.dataset.folder + '/');
       return;
     }
-    const b = ev.target.closest('button[data-act]');
-    if (b) {
-      if (b.dataset.act === 'play') playRecording(path);
-      else if (b.dataset.act === 'guac') downloadGuac([path]);
-      else if (b.dataset.act === 'mp4') exportRecordings([path]);
-      else if (b.dataset.act === 'del') deleteRecordings([path], false);
+    if (inCheck) {
+      // The box, or the space around it; shift extends from the last one.
+      const r = rows.get(path);
+      selectRow(path, ev.target === r.check ? r.check.checked : !selected.has(path), ev.shiftKey);
       return;
     }
-    if (ev.target.type === 'checkbox') {
-      selectRow(path, ev.target.checked, ev.shiftKey);
-      return;
-    }
-    if (ev.target.closest('.name')) playRecording(path);
+    if (String(window.getSelection()).trim()) return; // selecting text, not opening
+    playRecording(path);
   });
 
   $('rec-refresh').addEventListener('click', () => loadRecordings());
   $('rec-more-btn').addEventListener('click', () => { recLimit += REC_PAGE; paintRecordings(); });
   $('rec-dl-guac').addEventListener('click', () => downloadGuac(selectedPaths()));
   $('rec-dl-mp4').addEventListener('click', () => exportRecordings(selectedPaths()));
-  $('rec-del').addEventListener('click', () => deleteRecordings(selectedPaths(), false));
-  $('rec-del-all').addEventListener('click', () => deleteRecordings(shown.map((e) => e.path), true));
+  $('rec-del').addEventListener('click', () => {
+    if ($('rec-del').getAttribute('aria-disabled') === 'true') return;
+    deleteRecordings(selectedPaths(), shown.length > 1 && selected.size === shown.length);
+  });
 
   // ------------------------------------------------ download, convert, delete
 
@@ -1349,7 +1902,9 @@
     if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
     paintPlayer();
     syncViewers();
-    player.load(item.source).catch((e) => console.error(e));
+    // Opening a recording is asking to watch it: play once it is loaded.
+    player.load(item.source).then(() => { if (playing === item) player.play(); })
+      .catch((e) => console.error(e));
   }
 
   function closePlayer() {
@@ -1364,11 +1919,11 @@
 
   function paintPlayer() {
     const it = playing;
-    const meta = [];
+    const facts = [];
     let proto = '', name, tags = null;
     if (it.file) {
       name = it.file.name;
-      meta.push('Local file', P.fmtBytes(it.file.size));
+      facts.push('Local file', P.fmtBytes(it.file.size));
     } else {
       const e = it.entry || { path: it.path, modified: new Date().toISOString() };
       const m = e.meta;
@@ -1376,16 +1931,16 @@
       proto = (m && m.protocol) || '';
       tags = m && m.meta;
       name = (d && d.name) || P.baseName(it.path);
-      if (m && m.title && d.target) meta.push(d.target);
-      if (m && m.client) meta.push('from ' + m.client);
-      meta.push(fmtDateTime(recStarted(e)));
-      meta.push(it.path);
+      if (m && m.title && d.target) facts.push(d.target);
+      if (m && m.client) facts.push('from ' + m.client);
+      facts.push(fmtDateTime(recStarted(e), true));
+      facts.push({ text: it.path, cls: 'file' });
     }
     $('pov-proto').textContent = proto;
     $('pov-name').textContent = name;
     paintTags($('pov-tags'), tags);
-    $('pov-meta').textContent = meta.join(' · ');
-    $('pov-meta').title = $('pov-meta').textContent;
+    paintSub($('pov-meta'), facts);
+    setTip($('pov-meta'), facts.map((f) => (typeof f === 'string' ? f : f.text)).join('\n'));
     $('pov-rec').hidden = !(it.entry && it.entry.active);
     $('pov-guac').hidden = !!it.file;
   }
@@ -1438,8 +1993,17 @@
       else player.handleKey(e);
       return;
     }
-    if (e.key === 'Escape') closeFocus();
+    if (e.key !== 'Escape') return;
+    if (popOpen) { e.preventDefault(); closeFilters(true); return; }
+    if (focused) closeFocus();
+    else if (view === 'recordings' && selected.size &&
+             !e.target.matches('input:not([type="checkbox"]), select, textarea')) selectAll(false);
   });
+
+  // The column headings stick under the header, however tall it wraps.
+  new ResizeObserver(() => {
+    document.documentElement.style.setProperty('--header-h', $('top').offsetHeight + 'px');
+  }).observe($('top'));
 
   window.addEventListener('beforeunload', () => {
     for (const t of tiles.values()) disconnectTile(t);

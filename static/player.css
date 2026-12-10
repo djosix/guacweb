@@ -14,21 +14,33 @@
 .gp-status[hidden] { display: none; }
 .gp-status.error { color: #fbb; }
 
-.gp-bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 12px;
-          background: #111; border-top: 1px solid #222; }
+.gp-bar { flex: none; display: flex; align-items: center; gap: 4px; padding: 6px 12px;
+          background: #111317; border-top: 1px solid #23272e; }
 .gp-btn { display: inline-flex; align-items: center; justify-content: center; flex: none;
-          width: 34px; height: 34px; padding: 0; border: 0; border-radius: 4px;
-          background: transparent; color: #ddd; cursor: pointer; }
+          width: 34px; height: 34px; padding: 0; border: 0; border-radius: 6px;
+          background: transparent; color: #d4d8df; cursor: pointer; }
 .gp-btn svg { width: 20px; height: 20px; fill: currentColor; }
-.gp-btn:hover:not(:disabled) { background: #222; color: #fff; }
-.gp-btn:focus-visible { outline: 2px solid #4a78d8; outline-offset: 1px; }
+.gp-btn:hover:not(:disabled) { background: #1f232a; color: #fff; }
+.gp-btn:focus-visible { outline: 2px solid #7ea6ff; outline-offset: 1px; }
 .gp-btn:disabled { opacity: .35; cursor: default; }
-.gp-time { flex: none; min-width: 104px; padding: 0 4px; text-align: center; color: #bbb;
+.gp-time { flex: none; min-width: 104px; padding: 0 4px; text-align: center; color: #a1a8b3;
            font-variant-numeric: tabular-nums; }
-.gp-seek { flex: 1; min-width: 60px; margin: 0 6px; accent-color: #2563eb; cursor: pointer; }
+/* The seek bar: played part in the accent, the rest a dim track. update()
+   keeps --gp-fill at the played share. */
+.gp-seek { flex: 1; min-width: 60px; height: 20px; margin: 0 8px; background: transparent;
+           cursor: pointer; -webkit-appearance: none; appearance: none; }
 .gp-seek:disabled { cursor: default; }
-.gp-speed { flex: none; background: #1a1a1a; color: #ddd; border: 1px solid #333; border-radius: 4px;
-            padding: 5px 6px; font: inherit; }
+.gp-seek:focus-visible { outline: 2px solid #7ea6ff; outline-offset: 2px; border-radius: 4px; }
+.gp-seek::-webkit-slider-runnable-track { height: 4px; border-radius: 2px;
+  background: linear-gradient(to right, #7ea6ff var(--gp-fill, 0%), #3a404c var(--gp-fill, 0%)); }
+.gp-seek::-webkit-slider-thumb { width: 12px; height: 12px; margin-top: -4px; border: 0; border-radius: 50%;
+                                 background: #fff; -webkit-appearance: none; appearance: none; }
+.gp-seek::-moz-range-track { height: 4px; border-radius: 2px; background: #3a404c; }
+.gp-seek::-moz-range-progress { height: 4px; border-radius: 2px; background: #7ea6ff; }
+.gp-seek::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: #fff; }
+.gp-seek:disabled::-webkit-slider-thumb { background: #6c7380; }
+.gp-speed { flex: none; height: 30px; padding: 0 6px; border: 1px solid #323843; border-radius: 6px;
+            background: #171a1f; color: #d4d8df; font: inherit; }
 
 .gp-modal-back { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center;
                  justify-content: center; padding: 16px; background: rgba(0, 0, 0, .6); }
@@ -54,3 +66,13 @@
 .gp-modal button[hidden] { display: none; }
 .gp-modal button.gp-ghost { border: 1px solid #333; background: transparent; color: #bbb; font-weight: 500; }
 .gp-modal button.gp-ghost:hover { background: #1f1f1f; color: #eee; }
+
+/* Quick tooltips, from tooltips() in player.js. */
+.gp-tip { position: fixed; top: 0; left: 0; z-index: 1000; max-width: min(440px, calc(100vw - 12px));
+          padding: 5px 8px; border: 1px solid #3a404c; border-radius: 6px; background: #272c35;
+          box-shadow: 0 8px 24px rgba(0, 0, 0, .45); color: #e6e8ec; pointer-events: none;
+          font: 12px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; white-space: pre-line;
+          overflow-wrap: anywhere; animation: gp-tip-in .08s ease-out; }
+.gp-tip[hidden] { display: none; }
+@keyframes gp-tip-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .gp-tip { animation: none; } }

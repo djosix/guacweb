@@ -360,7 +360,7 @@ docker run -d --name guacweb --network guac \
 - **Default** follows `GUACWEB_RECORDING`, or is off when it is unset.
 - **On** and **Off** override it.
 
-The choice is saved in `.guacweb-recording.json` in the recording directory, so it outlives restarts; pick **Default** to follow the variable again. It applies to sessions that start afterwards: a session is recorded from its start or not at all. A REC chip in the console's header says whether new sessions are recorded, and a REC badge marks each live session being recorded.
+The choice is saved in `.guacweb-recording.json` in the recording directory, so it outlives restarts; pick **Default** to follow the variable again. It applies to sessions that start afterwards: a session is recorded from its start or not at all. A REC chip in the console's header says whether new sessions are recorded, and a REC light on its picture marks each live session being recorded.
 
 ### What a recording is
 
@@ -392,13 +392,17 @@ File names say when the session started, in local time with its UTC offset, and 
 
 ### Playing, downloading, deleting
 
-**Recordings** lists every `*.guac` and `*.guac.gz` under the recording directory, at any depth: `team1/xxx.guac` is listed as such. Hidden files and folders, and symlinks, are skipped.
+**Recordings** lists every `*.guac` and `*.guac.gz` under the recording directory, at any depth, newest first and grouped by the day they started: `team1/xxx.guac` is listed as such. Hidden files and folders, and symlinks, are skipped. Each recording is one line: its page title (*Untitled* if it has none) and `meta` labels, then its target, client address, file (its path under the recording directory), length and size.
 
-- **Filter** by folder (a folder includes its subfolders; click a folder in a recording's path to pick it), and by text across the path, protocol, host, user, title, client and `meta` keys and values.
-- **Play**: play and pause, drag the seek bar, skip 10 seconds back or forward, play at 0.5× to 32×. Keys: <kbd>Space</kbd> or <kbd>K</kbd> play and pause, <kbd>←</kbd> <kbd>→</kbd> (or <kbd>J</kbd> <kbd>L</kbd>) skip 10 seconds, 60 with <kbd>Shift</kbd>, <kbd>Home</kbd> and <kbd>End</kbd> jump, <kbd>,</kbd> and <kbd>.</kbd> change speed. A recording in progress plays up to the moment it is opened.
-- **Download .guac**: one recording comes as a plain `.guac`; several come as one zip, folders kept.
-- **Download .mp4**: converted in the browser, see below; several come as one zip.
-- **Delete** one recording, the selected ones, or all that match the filter. Recordings in progress cannot be deleted.
+- **Search** across the path, protocol, host, user, title, client and `meta` keys and values.
+- **Filter** by field: **Filter** opens a panel with Title, Target, Protocol, From, Folder (once any recording sits in one), File (the path under the recording directory) and each `meta` key the recordings carry. A field matches part of its value, in any case, and a recording must match every field set and the search. Each field set shows as a chip beside the button: click it to change it, × to drop it, **Clear all** to drop every one and the search. A folder in a recording's file path filters to that folder.
+- **Play**: click a recording and it plays. Play and pause, drag the seek bar, skip 10 seconds back or forward, play at 0.5× to 32×. Keys: <kbd>Space</kbd> or <kbd>K</kbd> play and pause, <kbd>←</kbd> <kbd>→</kbd> (or <kbd>J</kbd> <kbd>L</kbd>) skip 10 seconds, 60 with <kbd>Shift</kbd>, <kbd>Home</kbd> and <kbd>End</kbd> jump, <kbd>,</kbd> and <kbd>.</kbd> change speed. A recording in progress plays up to the moment it is opened.
+- **Select** with the boxes: <kbd>Shift</kbd>-click picks a range, a day's box the whole day, the box at the top everything listed. While anything is selected, a bar at the bottom of the window acts on it, however far down the list you are; <kbd>Esc</kbd> clears it.
+  - **Download .guac**: one recording comes as a plain `.guac`; several come as one zip, folders kept.
+  - **Download .mp4**: converted in the browser, see below; several come as one zip.
+  - **Delete**. Recordings in progress cannot be deleted.
+
+  The player can download the recording it plays, too.
 - **Play a local file**: open or drop a `.guac` or `.guac.gz`. It is read in the browser and never uploaded.
 
 `/player` is the same player as a page of its own. It needs no sign-in, because it only plays files the visitor opens from their own disk.

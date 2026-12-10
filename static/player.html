@@ -63,12 +63,14 @@
     $('drop').hidden = true;
     $('stage').hidden = false;
     if (!player) player = new P.Player($('stage'));
-    current = { name: file.name, blob: file };
+    const item = current = { name: file.name, blob: file };
     $('name').textContent = file.name + ' · ' + P.fmtBytes(file.size);
     $('export').disabled = true;
     try {
-      await player.load(current);
+      await player.load(item);
+      if (current !== item) return; // another file was opened meanwhile
       $('export').disabled = !player.ready();
+      player.play();
     } catch (e) {
       console.error(e);
     }
