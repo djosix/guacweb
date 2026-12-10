@@ -79,7 +79,7 @@ There is no database, no user store, no session store. The token *is* the sessio
 | `GUACWEB_GUACD` | `127.0.0.1:4822` | `host:port` of `guacd`. |
 | `GUACWEB_SECRET` | *(required)* | HMAC-SHA256 secret. Must match the signer. |
 | `GUACWEB_LISTEN` | `:8080` | HTTP/HTTPS listen address. |
-| `GUACWEB_TLS` | `0` | Set to `1` to serve HTTPS. Required for browser clipboard access on non-localhost origins. |
+| `GUACWEB_TLS` | `0` | Set to `1` to serve HTTPS. Required for the browser's clipboard to sync by itself on non-localhost origins (a terminal's Copy and Paste work without it). |
 | `GUACWEB_TLS_CERT` | *(optional)* | Path to PEM cert file. If empty, a self-signed cert is generated under `GUACWEB_TLS_DIR`. |
 | `GUACWEB_TLS_KEY` | *(optional)* | Path to PEM key file. If empty, a self-signed key is generated under `GUACWEB_TLS_DIR`. |
 | `GUACWEB_TLS_DIR` | `/tmp/guacweb-tls` | Directory for the auto-generated self-signed cert/key. Reused across restarts if still valid. |
@@ -171,6 +171,8 @@ guacweb sign vnc \
 The session page asks the remote desktop for the size of the browser window. RDP and SSH get it in device pixels with a matching DPI (192 on a 2× screen), so they stay sharp at their usual size. VNC has no DPI, so a VNC desktop is asked for in CSS pixels: on a 2× screen it shows at its usual size, slightly soft, instead of at half size. A VNC server that cannot resize keeps its own size, scaled to fit the window. The remote's pointer replaces the browser's, at the size the remote drew it, so a terminal's I-bar keeps its size on a 2× screen too.
 
 On a terminal (SSH, telnet, Kubernetes) the **Aa** tab at the top right sets the text size and colors while the session runs: six color schemes, guacd's four plus Solarized dark and light. ⌘ or Ctrl with `+`, `−` and `0` change the size as well, as in terminal apps, so those keys no longer reach the terminal. The browser keeps the choice, and later sessions start with it. **Reset**, like `0` for the size alone, goes back to 100% and the token's `color-scheme` (or guacd's default). A read-only session (`read-only=true`) starts as the token says and shows no tab, as guacd lets it change neither.
+
+On a Mac, ⌘ never reaches a terminal, as in Terminal.app, since guacd's terminal has no use for it: the browser's own ⌘ shortcuts work instead, so ⌘R reloads. ⌘C copies the text last selected in the terminal, until a click clears it, and ⌘V pastes, by handing the text to guacd's clipboard and pressing its Ctrl+Shift+V. The browser's Edit menu does the same on any system, and both work over plain HTTP too, where the page cannot read or write the clipboard by itself. A remote desktop (RDP, VNC) still gets ⌘.
 
 guacd redraws a running terminal without its lock when the font or colors change (1.5.5, and 1.6.0 still does), so the page keeps those changes away from guacd where it can:
 

@@ -226,10 +226,30 @@
     }
   };
 
+  const protocol = tokenPayload ? String(tokenPayload.protocol).toLowerCase() : '';
+  const terminal = ['ssh', 'telnet', 'kubernetes'].includes(protocol);
+  const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || '');
+
   // Keyboard
   const keyboard = new Guacamole.Keyboard(document);
-  const keyDown = (k) => { guac.sendKeyEvent(1, k); return false; };
-  const keyUp   = (k) => { guac.sendKeyEvent(0, k); return false; };
+  // On a Mac, ⌘ belongs to the browser in a terminal, as it does to
+  // Terminal.app: guacd's terminal has no use for it and typed ⌘R as "r".
+  // Neither ⌘ nor a key pressed with it reaches the remote, and the browser
+  // does what the shortcut does: ⌘R reloads, ⌘V pastes (see the terminal's
+  // paste below). A remote desktop still gets ⌘.
+  const CMD = [0xFFE7, 0xFFE8]; // Meta_L, Meta_R: ⌘ to Guacamole.Keyboard
+  const browsersKey = (k) => mac && terminal && (CMD.includes(k) || keyboard.modifiers.meta);
+  const sentDown = new Set(); // keys the remote was told are down
+  const keyDown = (k) => {
+    if (browsersKey(k)) return true; // not prevented, so the browser acts
+    sentDown.add(k);
+    guac.sendKeyEvent(1, k);
+    return false;
+  };
+  const keyUp = (k) => {
+    if (sentDown.delete(k)) guac.sendKeyEvent(0, k);
+    return false;
+  };
   // While a panel of this page is open, keys stay in the page: the keyboard
   // lets go of every key it holds and ignores events until keys go back.
   function keysToRemote(on) {
@@ -257,9 +277,14 @@
     localCursor = mouse.setCursor(canvas, x, y);
     display.showCursor(!localCursor);
   };
+  // The text a terminal last copied, for the browser's copy (⌘C on a Mac).
+  // A left click starts a new selection, so the old one is gone.
+  let remoteCopy = '', leftDown = false;
   const sendMouse = (state) => {
     displayEl.focus();
     display.showCursor(!localCursor);
+    if (state.left && !leftDown) remoteCopy = '';
+    leftDown = state.left;
     const scale = display.getScale() || 1;
     const adjusted = new Guacamole.Mouse.State(
       state.x / scale, state.y / scale,
@@ -286,6 +311,7 @@
     let buf = '';
     reader.ontext = (t) => { buf += t; };
     reader.onend = () => {
+      remoteCopy = buf;
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(buf).catch(() => {});
       }
@@ -293,15 +319,17 @@
   };
 
   // Clipboard browser -> remote
+  function sendClipboard(text) {
+    const stream = guac.createClipboardStream('text/plain');
+    const writer = new Guacamole.StringWriter(stream);
+    writer.sendText(text);
+    writer.sendEnd();
+  }
   async function pushClipboard() {
     if (!navigator.clipboard || !navigator.clipboard.readText) return;
     try {
       const text = await navigator.clipboard.readText();
-      if (!text) return;
-      const stream = guac.createClipboardStream('text/plain');
-      const writer = new Guacamole.StringWriter(stream);
-      writer.sendText(text);
-      writer.sendEnd();
+      if (text) sendClipboard(text);
     } catch (e) { /* permission denied or unfocused */ }
   }
   window.addEventListener('focus', pushClipboard);
@@ -331,14 +359,11 @@
   // the terminal printed.
   //
   // A read-only session, which can change neither, starts as the token says.
-  const protocol = tokenPayload ? String(tokenPayload.protocol).toLowerCase() : '';
-  const terminal = ['ssh', 'telnet', 'kubernetes'].includes(protocol);
   const tokenParams = (tokenPayload && tokenPayload.parameters) || {};
   const savedPrefs = terminal && tokenParams['read-only'] !== 'true';
   const SCHEME = 'color-scheme';
   const ZOOMS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
   const PREFS = 'guacweb.terminal';
-  const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || '');
 
   function prefs() {
     try {
@@ -569,6 +594,33 @@
   larger.addEventListener('click', () => stepZoom(1));
   grid.addEventListener('change', (e) => chooseTheme(e.target.value));
   resetBtn.addEventListener('click', resetTerm);
+
+  // The browser's copy and paste (⌘C and ⌘V on a Mac, or the Edit menu)
+  // work in a terminal over plain HTTP too, where navigator.clipboard is
+  // missing. Copy takes the text last selected in the terminal, which guacd
+  // sends as it is selected, unless the page's own message is selected.
+  document.addEventListener('copy', (e) => {
+    if (!terminal || !remoteCopy || !e.clipboardData) return;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && statusEl.contains(sel.anchorNode)) return;
+    e.clipboardData.setData('text/plain', remoteCopy);
+    e.preventDefault();
+  });
+  // Paste makes the text guacd's clipboard, then presses guacd's own paste
+  // key, Ctrl+Shift+V (Ctrl with a capital V). Ctrl+V and the like still go
+  // to the remote.
+  document.addEventListener('paste', (e) => {
+    if (!terminal || ended || panelOpen) return;
+    const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+    if (!text) return;
+    e.preventDefault();
+    sendClipboard(text);
+    const ctrl = sentDown.has(0xFFE3); // Control_L, already down
+    if (!ctrl) guac.sendKeyEvent(1, 0xFFE3);
+    guac.sendKeyEvent(1, 0x56); // V
+    guac.sendKeyEvent(0, 0x56);
+    if (!ctrl) guac.sendKeyEvent(0, 0xFFE3);
+  });
 
   // ⌘ or Ctrl with + − 0 change the size, as in terminal apps, and never
   // reach the terminal. The tab shows the new size for a moment.
