@@ -318,8 +318,16 @@ func isHTTPS(r *http.Request) bool {
 	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
+// setAdminCookie sets (or, with maxAge < 0, clears) the session cookie.
+// Over HTTPS it is SameSite=None and Partitioned (CHIPS), so the console
+// also works inside an <iframe> on another site, such as an operator's
+// dashboard that opens it framed. Partitioned, the cookie is kept per
+// top-level site: a console framed by one site is signed in for that site
+// alone, and a page of any other site that frames or calls guacweb gets no
+// cookie at all. Over plain HTTP (no Secure, which None needs) it stays
+// SameSite=Strict.
 func setAdminCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
-	http.SetCookie(w, &http.Cookie{
+	c := &http.Cookie{
 		Name:     adminCookie,
 		Value:    value,
 		Path:     "/admin",
@@ -327,7 +335,14 @@ func setAdminCookie(w http.ResponseWriter, r *http.Request, value string, maxAge
 		HttpOnly: true,
 		Secure:   isHTTPS(r),
 		SameSite: http.SameSiteStrictMode,
-	})
+	}
+	if !c.Secure {
+		http.SetCookie(w, c)
+		return
+	}
+	c.SameSite = http.SameSiteNoneMode
+	// http.Cookie has no Partitioned before Go 1.23.
+	w.Header().Add("Set-Cookie", c.String()+"; Partitioned")
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

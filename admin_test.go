@@ -391,8 +391,25 @@ func TestAdminLoginHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	res.Body.Close()
-	if cs := res.Cookies(); len(cs) != 1 || !cs[0].Secure {
+	// Over HTTPS it also works framed by another site: SameSite=None,
+	// partitioned per top-level site.
+	if cs := res.Cookies(); len(cs) != 1 || !cs[0].Secure || !cs[0].HttpOnly ||
+		cs[0].SameSite != http.SameSiteNoneMode || cs[0].Path != "/admin" {
 		t.Fatalf("https login cookie = %v", cs)
+	}
+	if v := res.Header.Get("Set-Cookie"); !strings.HasSuffix(v, "; Partitioned") {
+		t.Fatalf("https login cookie is not partitioned: %q", v)
+	}
+	// Logging out clears that same (partitioned) cookie.
+	req, _ = http.NewRequest("POST", srv.URL+"/admin/logout", nil)
+	req.Header.Set("X-Forwarded-Proto", "https")
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if v := res.Header.Get("Set-Cookie"); !strings.Contains(v, "Max-Age=0") || !strings.HasSuffix(v, "; SameSite=None; Partitioned") {
+		t.Fatalf("https logout cookie = %q", v)
 	}
 }
 

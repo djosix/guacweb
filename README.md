@@ -286,7 +286,7 @@ There are two ways to use a proof:
 - **Form**: type the secret on `/admin`. The page signs a proof in the browser, as `/connect` does, expiring 30 seconds from now on the server's clock.
 - **Link**: open `/admin?login=<proof>`. The page takes the proof out of the address bar, then redeems it, so the tab can stay open and reload freely. Link previews and crawlers don't run the page's script, so they can't spend the proof.
 
-A good proof gets a session cookie (`HttpOnly`, `SameSite=Strict`, `Path=/admin`, `Secure` over HTTPS) valid for 7 days. Every new login issues a fresh cookie, so signing in again pushes expiry out another 7 days. Sessions are signed with a key derived from the secret: changing `GUACWEB_SECRET` signs every admin out.
+A good proof gets a session cookie (`HttpOnly`, `Path=/admin`) valid for 7 days. Over HTTPS it is `Secure; SameSite=None; Partitioned`, so `/admin` also works inside an `<iframe>` on another site (a dashboard that opens it framed): partitioned, the cookie is kept per top-level site, so a console framed by one site is signed in for that site only and any other site that frames or calls guacweb gets no cookie. Over plain HTTP it is `SameSite=Strict`. Every new login issues a fresh cookie, so signing in again pushes expiry out another 7 days. Sessions are signed with a key derived from the secret: changing `GUACWEB_SECRET` signs every admin out.
 
 Mint a link with the bundled CLI. `--ttl` defaults to `10s`; `--ttl=0` never expires:
 
