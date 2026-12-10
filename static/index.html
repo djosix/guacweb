@@ -150,8 +150,21 @@
 
   // Mouse
   const mouse = new Guacamole.Mouse(display.getElement());
+  // The remote's cursor is the browser's own pointer, as in guacamole-client:
+  // it moves without lag and keeps the size it was drawn at. Left alone,
+  // guacamole-common-js draws it into the display under the browser's arrow,
+  // scaled with the display, and guacd draws a terminal's 7×16 I-bar for
+  // 96 DPI whatever DPI it was given: on a 2× screen, where a terminal gets
+  // device pixels, the I-bar showed at half size. The drawn copy is kept
+  // only for a browser that cannot use an image as its cursor.
+  let localCursor = false;
+  display.oncursor = (canvas, x, y) => {
+    localCursor = mouse.setCursor(canvas, x, y);
+    display.showCursor(!localCursor);
+  };
   const sendMouse = (state) => {
     displayEl.focus();
+    display.showCursor(!localCursor);
     const scale = display.getScale() || 1;
     const adjusted = new Guacamole.Mouse.State(
       state.x / scale, state.y / scale,
