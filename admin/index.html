@@ -82,6 +82,19 @@
            font: 600 10px/16px ui-monospace, SFMono-Regular, monospace; text-transform: uppercase; }
   .badge.rec { color: #fca5a5; background: #3b1515; }
   .badge.warn { color: #fcd34d; background: #3a2e12; }
+  /* The token's meta, one [key value] label per pair. */
+  .tags { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+  .tags:empty { display: none; }
+  .info > .tags { margin-top: 5px; }
+  /* On a name line, labels give way well before the name does. */
+  .name .tags { flex-wrap: nowrap; flex-shrink: 4; overflow: hidden; }
+  .tag { display: inline-flex; flex: none; max-width: 100%; min-width: 0; overflow: hidden;
+         border: 1px solid #2d3b57; border-radius: 3px; font: 11px/16px ui-monospace, SFMono-Regular, monospace; }
+  .name .tag { flex: 0 1 auto; }
+  .tag > span { padding: 0 5px; white-space: nowrap; }
+  .tag > span:empty { display: none; }
+  .tag .k { flex: none; color: #8ea2c8; background: #1a2336; }
+  .tag .v { min-width: 0; max-width: 32ch; overflow: hidden; color: #e6e6e6; text-overflow: ellipsis; }
   .meta { color: #888; font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis;
           white-space: nowrap; }
   .tile-status { position: absolute; inset: 0; display: flex; align-items: center;
@@ -218,7 +231,7 @@
     </div>
     <div class="toolbar">
       <select id="rec-folder" aria-label="Folder"><option value="all">All folders</option></select>
-      <input type="search" id="rec-search" placeholder="Filter by path, target, user, client" aria-label="Filter">
+      <input type="search" id="rec-search" placeholder="Filter by path, target, user, client, meta" aria-label="Filter">
       <span class="spacer"></span>
       <input type="file" id="rec-file" accept=".guac,.gz,application/gzip" hidden>
       <button class="ghost" id="rec-open" type="button">Play a local file…</button>
@@ -247,7 +260,7 @@
 
 <div class="overlay" id="focus" hidden>
   <div class="bar">
-    <div class="name"><span class="proto" id="focus-proto"></span><strong id="focus-name"></strong><span class="badge rec" id="focus-rec" hidden>REC</span></div>
+    <div class="name"><span class="proto" id="focus-proto"></span><strong id="focus-name"></strong><span class="tags" id="focus-tags"></span><span class="badge rec" id="focus-rec" hidden>REC</span></div>
     <div class="meta" id="focus-meta"></div>
     <button class="ghost" id="focus-close">Close (Esc)</button>
   </div>
@@ -256,7 +269,7 @@
 
 <div class="overlay" id="pov" hidden>
   <div class="bar">
-    <div class="name"><span class="proto" id="pov-proto"></span><strong id="pov-name"></strong><span class="badge rec" id="pov-rec" hidden title="Still recording: this shows what was saved when you opened it">REC</span></div>
+    <div class="name"><span class="proto" id="pov-proto"></span><strong id="pov-name"></strong><span class="tags" id="pov-tags"></span><span class="badge rec" id="pov-rec" hidden title="Still recording: this shows what was saved when you opened it">REC</span></div>
     <div class="meta" id="pov-meta"></div>
     <button class="ghost" id="pov-guac" type="button">Download .guac</button>
     <button class="ghost" id="pov-mp4" type="button">Download .mp4</button>
@@ -511,6 +524,25 @@
     return b;
   }
 
+  // The token's meta, as [key value] labels in the token's order. No key
+  // means anything to guacweb: whatever pairs the token carries are shown.
+  function metaPairs(meta) {
+    return meta && typeof meta === 'object' ? Object.entries(meta).map(([k, v]) => [k, String(v)]) : [];
+  }
+
+  function paintTags(box, meta) {
+    const pairs = metaPairs(meta);
+    const sig = JSON.stringify(pairs);
+    if (box.dataset.sig === sig) return; // keep hovered labels' tooltips up
+    box.dataset.sig = sig;
+    box.replaceChildren(...pairs.map(([k, v]) => {
+      const tag = el('span', 'tag');
+      tag.append(el('span', 'k', k), el('span', 'v', v));
+      tag.title = k && v ? k + ': ' + v : k || v;
+      return tag;
+    }));
+  }
+
   function createTile(s) {
     const t = { id: s.id, info: s, client: null, display: null,
                 dead: false, retryAt: 0, paused: false };
@@ -531,8 +563,9 @@
     t.recEl = badge('rec', 'REC');
     t.recEl.hidden = true;
     name.append(t.protoEl, t.nameEl, t.recEl);
+    t.tagsEl = el('div', 'tags');
     t.metaEl = el('div', 'meta');
-    info.append(name, t.metaEl);
+    info.append(name, t.tagsEl, t.metaEl);
     t.el.append(t.screen, info);
 
     t.el.addEventListener('click', () => openFocus(t));
@@ -685,6 +718,7 @@
     const s = t.info;
     t.protoEl.textContent = s.protocol;
     t.nameEl.textContent = describe(s).name;
+    paintTags(t.tagsEl, s.meta);
     t.metaEl.textContent = metaText(s);
     t.recEl.hidden = !s.recording;
     t.recEl.title = s.recording ? 'Recording to ' + s.recording : '';
@@ -698,6 +732,7 @@
     const s = focused.info;
     $('focus-proto').textContent = s.protocol;
     $('focus-name').textContent = describe(s).name;
+    paintTags($('focus-tags'), s.meta);
     $('focus-meta').textContent = metaText(s);
     $('focus-rec').hidden = !s.recording;
     $('focus-rec').title = s.recording ? 'Recording to ' + s.recording : '';
@@ -925,8 +960,8 @@
 
   function searchText(e) {
     const m = e.meta || {};
-    return [e.path, m.protocol, m.title, m.hostname, m.port, m.username, m.client, m.session]
-      .filter(Boolean).join(' ').toLowerCase();
+    return [e.path, m.protocol, m.title, m.hostname, m.port, m.username, m.client, m.session,
+      ...metaPairs(m.meta).flat()].filter(Boolean).join(' ').toLowerCase();
   }
 
   function filterRecordings() {
@@ -1011,6 +1046,9 @@
     line.title = 'Play';
     if (m && m.protocol) line.appendChild(el('span', 'proto', m.protocol));
     line.appendChild(el('strong', '', (d && d.name) || P.baseName(e.path)));
+    const tags = el('span', 'tags');
+    paintTags(tags, m && m.meta);
+    line.appendChild(tags);
     if (e.active) line.appendChild(badge('rec', 'REC', 'Still recording: playing it shows what is saved so far'));
     else if (m && !m.ended) line.appendChild(badge('warn', 'Interrupted', 'guacweb stopped before this session ended; it plays up to where it stopped'));
     if (m && m.error) line.appendChild(badge('warn', 'Stopped early', m.error));
@@ -1327,7 +1365,7 @@
   function paintPlayer() {
     const it = playing;
     const meta = [];
-    let proto = '', name;
+    let proto = '', name, tags = null;
     if (it.file) {
       name = it.file.name;
       meta.push('Local file', P.fmtBytes(it.file.size));
@@ -1336,6 +1374,7 @@
       const m = e.meta;
       const d = m ? describe(m) : null;
       proto = (m && m.protocol) || '';
+      tags = m && m.meta;
       name = (d && d.name) || P.baseName(it.path);
       if (m && m.title && d.target) meta.push(d.target);
       if (m && m.client) meta.push('from ' + m.client);
@@ -1344,6 +1383,7 @@
     }
     $('pov-proto').textContent = proto;
     $('pov-name').textContent = name;
+    paintTags($('pov-tags'), tags);
     $('pov-meta').textContent = meta.join(' · ');
     $('pov-meta').title = $('pov-meta').textContent;
     $('pov-rec').hidden = !(it.entry && it.entry.active);

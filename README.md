@@ -107,15 +107,27 @@ Payload:
     "security": "any",
     "ignore-cert": "true"
   },
+  "meta": {
+    "id": "u123",
+    "name": "Alice"
+  },
   "exp": 1735689600
 }
 ```
 
 `parameters` keys are whatever `guacd` requires for the chosen protocol (see [Guacamole protocol reference](https://guacamole.apache.org/doc/gug/configuring-guacamole.html#connection-configuration)). Missing keys are sent as empty strings. `exp` is a Unix timestamp; omit for no expiry.
 
+`meta` is optional: labels for the session, such as who it was opened for.
+
+- Keys are up to you. `guacweb` gives none of them a meaning: `id` and `name` above are only an example.
+- Values must be strings, as in `parameters`. A number or anything else makes the token invalid.
+- The [admin console](#admin-console-admin) shows each pair as a `[key value]` label on the live session and on its recording, in the token's order. The recording's sidecar keeps them.
+- The session page never shows them. Still, a token is signed, not encrypted: whoever holds it can read its `meta`, just like its `parameters`.
+- Versions of `guacweb` without `meta` ignore it, so signers can add it before `guacweb` is upgraded.
+
 ### Token examples by protocol
 
-The bundled `sign` subcommand prints a token to stdout. Examples assume `GUACWEB_SECRET` is exported.
+The bundled `sign` subcommand prints a token to stdout. Examples assume `GUACWEB_SECRET` is exported. `--title=…` sets the page title, and `--meta=key=value`, once per pair, sets `meta`.
 
 **SSH** &mdash; password auth:
 
@@ -191,6 +203,7 @@ function mintToken(secret, payload) {
 const token = mintToken(process.env.GUACWEB_SECRET, {
   protocol: "vnc",
   parameters: { hostname: "10.0.0.5", port: "5900", password: "secret" },
+  meta: { id: String(user.id), name: user.name }, // optional, strings only
   exp: Math.floor(Date.now() / 1000) + 300, // 5 min
 });
 
@@ -225,6 +238,7 @@ GUACWEB_SECRET=… guacweb sign rdp \
     hostname=10.0.0.5 port=3389 \
     username=admin password=hunter2 \
     security=any ignore-cert=true \
+    --meta=id=u123 --meta=name=Alice \
     --ttl=5m
 ```
 
@@ -232,7 +246,7 @@ The browser then opens `https://guacweb.example.com/?token=<token>` and lands di
 
 ## Manual connect form (`/connect`)
 
-For ad-hoc use by anyone who knows the secret, `guacweb` ships a tiny built-in form at `/connect`. The user picks a protocol, fills the connection fields, types the secret, and clicks Connect.
+For ad-hoc use by anyone who knows the secret, `guacweb` ships a tiny built-in form at `/connect`. The user picks a protocol, fills the connection fields, types the secret, and clicks Connect. Its **Meta** rows set the token's [`meta`](#token-format), one key and value per row; blank rows are skipped.
 
 The secret never leaves the browser. The page does:
 
@@ -252,7 +266,7 @@ Note: `/connect` requires a secure context for `crypto.subtle` — use HTTPS in 
 
 ## Admin console (`/admin`)
 
-`/admin` shows every open session as a live, read-only thumbnail. Click one to watch it full-window. Its **Recordings** tab plays, downloads, converts and deletes [session recordings](#session-recording). Anyone who knows `GUACWEB_SECRET` can sign in.
+`/admin` shows every open session as a live, read-only thumbnail. Click one to watch it full-window. Its **Recordings** tab plays, downloads, converts and deletes [session recordings](#session-recording). A token's [`meta`](#token-format) shows on its session and recording as `[key value]` labels, so you can tell who is on which screen. Anyone who knows `GUACWEB_SECRET` can sign in.
 
 ### Signing in
 
@@ -316,7 +330,7 @@ Endpoints, for scripting:
 | --- | --- | --- |
 | `POST /admin/login` | body `{"login": "<proof>"}` | Sets the session cookie and returns `{"exp": <unix>}`. Failures return `{"error", "now"}`, where `error` is `malformed`, `bad signature`, `expired` or `already used`. |
 | `POST /admin/logout` | | Clears the cookie. |
-| `GET /admin/sessions` | cookie | `{"sessions", "exp", "csrf", "recording"}`. Each session has `id`, `protocol`, `title`, `hostname`, `port`, `username`, `client`, `started`, `viewers`, and `recording` (its recording's path) while it is recorded. Never passwords. `recording` is the [recording settings](#endpoints). |
+| `GET /admin/sessions` | cookie | `{"sessions", "exp", "csrf", "recording"}`. Each session has `id`, `protocol`, `title`, `hostname`, `port`, `username`, `client`, `started`, `viewers`, `recording` (its recording's path) while it is recorded, and `meta` if its token has one. Never passwords. `recording` is the [recording settings](#endpoints). |
 | `GET /admin/websocket-tunnel?id=…&csrf=…` | cookie and `csrf` | Read-only Guacamole WebSocket tunnel to one session. `csrf` comes from `/admin/sessions`: other origins on the same site (another port or subdomain) get the cookie sent along but cannot read it. |
 
 Note: for RDP and VNC, guacd paces each connection to its slowest user, and a viewer counts as a user. An admin on a slow link, or a browser overloaded by many live thumbnails, slows down the screens it is watching. The console stops watching while its tab is hidden for the same reason.
@@ -354,7 +368,7 @@ A recording is the session's Guacamole protocol stream, the format guacd itself 
 
 - Recorded: everything drawn on the screen, and the user's mouse pointer.
 - Not recorded: keystrokes, clipboard, audio, file transfers. Watching admins are not recorded either.
-- Each recording `X.guac.gz` has a sidecar `X.guac.gz.json` with the session ID, protocol, title, host, port and username, the client address, start and end time, and screen size. Never passwords.
+- Each recording `X.guac.gz` has a sidecar `X.guac.gz.json` with the session ID, protocol, title, host, port and username, the token's `meta`, the client address, start and end time, and screen size. Never passwords.
 - Files are created with mode `0600`, folders with `0700`.
 
 File names say when the session started, in local time with its UTC offset, and where it went:
@@ -380,7 +394,7 @@ File names say when the session started, in local time with its UTC offset, and 
 
 **Recordings** lists every `*.guac` and `*.guac.gz` under the recording directory, at any depth: `team1/xxx.guac` is listed as such. Hidden files and folders, and symlinks, are skipped.
 
-- **Filter** by folder (a folder includes its subfolders; click a folder in a recording's path to pick it), and by text across the path, protocol, host, user, title and client.
+- **Filter** by folder (a folder includes its subfolders; click a folder in a recording's path to pick it), and by text across the path, protocol, host, user, title, client and `meta` keys and values.
 - **Play**: play and pause, drag the seek bar, skip 10 seconds back or forward, play at 0.5× to 32×. Keys: <kbd>Space</kbd> or <kbd>K</kbd> play and pause, <kbd>←</kbd> <kbd>→</kbd> (or <kbd>J</kbd> <kbd>L</kbd>) skip 10 seconds, 60 with <kbd>Shift</kbd>, <kbd>Home</kbd> and <kbd>End</kbd> jump, <kbd>,</kbd> and <kbd>.</kbd> change speed. A recording in progress plays up to the moment it is opened.
 - **Download .guac**: one recording comes as a plain `.guac`; several come as one zip, folders kept.
 - **Download .mp4**: converted in the browser, see below; several come as one zip.

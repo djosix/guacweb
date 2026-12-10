@@ -149,6 +149,7 @@ type recordingMeta struct {
 	Hostname string     `json:"hostname,omitempty"`
 	Port     string     `json:"port,omitempty"`
 	Username string     `json:"username,omitempty"`
+	Meta     metaMap    `json:"meta,omitempty"` // the token's meta
 	Client   string     `json:"client,omitempty"`
 	Started  time.Time  `json:"started"`
 	Ended    *time.Time `json:"ended,omitempty"`

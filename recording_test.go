@@ -434,7 +434,8 @@ func TestRecordingAdmin(t *testing.T) {
 	}
 
 	// A session now gets recorded, pointer included.
-	tok := signToken(TokenPayload{Protocol: "vnc", Title: "Lab 1",
+	meta := metaMap{{"name", "Alice"}, {"id", "u123"}}
+	tok := signToken(TokenPayload{Protocol: "vnc", Title: "Lab 1", Meta: meta,
 		Parameters: map[string]string{"hostname": "10.0.0.5", "port": "5900", "username": "alice", "password": "hunter2"}}, secret)
 	owner, _, err := websocket.DefaultDialer.Dial(wsURL+"/websocket-tunnel?token="+tok, nil)
 	if err != nil {
@@ -455,6 +456,9 @@ func TestRecordingAdmin(t *testing.T) {
 		t.Fatalf("session not marked as recorded: %+v", sess)
 	}
 	rel := sess.Sessions[0]["recording"].(string)
+	if got := sess.Sessions[0]["meta"]; !reflect.DeepEqual(got, map[string]any{"name": "Alice", "id": "u123"}) {
+		t.Fatalf("session meta = %#v", got)
+	}
 	owner.Close()
 
 	// A recording made elsewhere, in a subfolder.
@@ -494,6 +498,14 @@ func TestRecordingAdmin(t *testing.T) {
 	}
 	if !list.Settings.Enabled || list.Usage < mine.Size+theirs.Size {
 		t.Fatalf("settings %+v usage %d", list.Settings, list.Usage)
+	}
+	// The token's meta is kept with the recording, in the token's order.
+	if !reflect.DeepEqual(mine.Meta.Meta, meta) {
+		t.Fatalf("recording meta = %#v", mine.Meta.Meta)
+	}
+	if b, err := os.ReadFile(filepath.Join(recs.dir, filepath.FromSlash(rel)) + ".json"); err != nil ||
+		!strings.Contains(string(b), "\"meta\": {\n    \"name\": \"Alice\",\n    \"id\": \"u123\"\n  }") {
+		t.Fatalf("sidecar = %s, %v", b, err)
 	}
 
 	// Download: as stored, and as plain .guac.

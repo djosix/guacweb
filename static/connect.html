@@ -41,6 +41,14 @@
   .err.show { display: block; }
   .protocol-only { display: none; }
   .protocol-only.show { display: block; }
+  .meta-row { display: flex; gap: 8px; margin-top: 10px; }
+  .meta-row input[type=text] { min-width: 0; }
+  .meta-row .meta-key { flex: 0 0 36%; }
+  .meta-row .meta-val { flex: 1; }
+  button.small { width: auto; margin-top: 10px; padding: 7px 12px; background: transparent; color: #bbb;
+                 border: 1px solid #333; font-weight: 500; font-size: 13px; }
+  button.small:hover { background: #1a1a1a; color: #eee; }
+  .meta-row button.small { flex: none; margin-top: 0; padding: 7px 11px; }
 </style>
 <script src="hmac.js"></script>
 </head>
@@ -111,6 +119,12 @@ drive-path=/mnt/share"></textarea>
     </fieldset>
 
     <fieldset>
+      <legend>Meta</legend>
+      <div id="meta-rows"></div>
+      <button type="button" class="small" id="meta-add">+ Add</button>
+    </fieldset>
+
+    <fieldset>
       <legend>Authorization</legend>
       <label>Page title <span class="hint">— optional, shown in the browser tab once connected</span></label>
       <input type="text" id="title">
@@ -153,8 +167,41 @@ drive-path=/mnt/share"></textarea>
   }
   protocolEl.addEventListener('change', onProtocolChange);
 
+  // Meta: key/value rows that go into the token as is.
+  const metaRows = $('meta-rows');
+  function addMetaRow(key, value) {
+    const row = document.createElement('div');
+    row.className = 'meta-row';
+    const k = document.createElement('input');
+    k.type = 'text';
+    k.className = 'meta-key';
+    k.placeholder = 'key';
+    k.value = key || '';
+    k.setAttribute('aria-label', 'Meta key');
+    const v = document.createElement('input');
+    v.type = 'text';
+    v.className = 'meta-val';
+    v.placeholder = 'value';
+    v.value = value || '';
+    v.setAttribute('aria-label', 'Meta value');
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'small meta-del';
+    del.textContent = '×';
+    del.title = 'Remove';
+    del.setAttribute('aria-label', 'Remove');
+    row.append(k, v, del);
+    metaRows.appendChild(row);
+    return row;
+  }
+  function metaPairs() {
+    return Array.from(metaRows.querySelectorAll('.meta-row'),
+      (row) => [row.querySelector('.meta-key').value, row.querySelector('.meta-val').value]);
+  }
+
   // Restore last-used form state from this tab's sessionStorage.
   const STORAGE_KEY = 'guacweb:connect';
+  const META_KEY = '#meta'; // not an element ID
   const formEls = () => document.querySelectorAll('#f input, #f select, #f textarea');
   function snapshot() {
     const out = {};
@@ -162,6 +209,7 @@ drive-path=/mnt/share"></textarea>
       if (!el.id) return;
       out[el.id] = (el.type === 'checkbox') ? el.checked : el.value;
     });
+    out[META_KEY] = metaPairs();
     return out;
   }
   function persist() {
@@ -170,19 +218,37 @@ drive-path=/mnt/share"></textarea>
   function restore() {
     let data;
     try { data = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || 'null'); } catch (_) {}
-    if (!data) return;
+    if (!data) return null;
     for (const id in data) {
       const el = document.getElementById(id);
       if (!el) continue;
       if (el.type === 'checkbox') el.checked = !!data[id];
       else el.value = data[id];
     }
+    return data;
   }
-  restore();
+  const saved = restore();
   applyProtocolGroups(); // toggle visibility without clobbering restored port
   formEls().forEach(el => {
     el.addEventListener('input', persist);
     el.addEventListener('change', persist);
+  });
+  const savedMeta = saved && Array.isArray(saved[META_KEY]) ? saved[META_KEY] : [];
+  for (const p of savedMeta) {
+    if (Array.isArray(p)) addMetaRow(String(p[0] ?? ''), String(p[1] ?? ''));
+  }
+  if (!metaRows.children.length) addMetaRow();
+  metaRows.addEventListener('input', persist);
+  metaRows.addEventListener('click', (e) => {
+    const del = e.target.closest('.meta-del');
+    if (!del) return;
+    del.closest('.meta-row').remove();
+    if (!metaRows.children.length) addMetaRow();
+    persist();
+  });
+  $('meta-add').addEventListener('click', () => {
+    addMetaRow().querySelector('.meta-key').focus();
+    persist();
   });
 
   function showError(msg) { errEl.textContent = msg; errEl.classList.add('show'); }
@@ -210,6 +276,22 @@ drive-path=/mnt/share"></textarea>
     return params;
   }
 
+  // buildMeta returns the meta rows as an object, in row order, or null if
+  // every row is blank.
+  function buildMeta() {
+    const meta = Object.create(null); // so "__proto__" is just a key
+    let n = 0;
+    for (const [rawKey, rawValue] of metaPairs()) {
+      const k = rawKey.trim(), v = rawValue.trim();
+      if (!k && !v) continue;
+      if (!k) throw new Error('meta: "' + v + '" has no key');
+      if (k in meta) throw new Error('meta: key "' + k + '" is used twice');
+      meta[k] = v;
+      n++;
+    }
+    return n ? meta : null;
+  }
+
   const { hmacSha256Hex, randomHex } = window.guacwebCrypto;
   const randomNonce = () => randomHex(16);
 
@@ -229,9 +311,11 @@ drive-path=/mnt/share"></textarea>
       const secret = $('secret').value;
       if (!secret) throw new Error('secret is required');
       const title = ($('title').value || '').trim();
+      const meta = buildMeta();
 
       const payload = { protocol, parameters, ttl_seconds: ttlMin * 60 };
       if (title) payload.title = title;
+      if (meta) payload.meta = meta;
       const ts = Math.floor(Date.now() / 1000);
       const nonce = randomNonce();
       const payloadJson = JSON.stringify(payload);

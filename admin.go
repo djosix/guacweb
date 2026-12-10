@@ -51,6 +51,8 @@ type liveSession struct {
 	// Recording is the session's recording, relative to the recording
 	// directory, if it is being recorded.
 	Recording string `json:"recording,omitempty"`
+	// Meta is the token's meta: labels for admins, in the token's order.
+	Meta metaMap `json:"meta,omitempty"`
 
 	// guacdID is guacd's connection ID ("$uuid"). Anyone who can reach guacd
 	// can join with it, read-write, so it never leaves the server: admins

@@ -1,4 +1,4 @@
-// HMAC-SHA256 helpers shared by the connect and admin pages. Secrets are
+// HMAC-SHA256 helpers for the pages that sign with the secret. Secrets are
 // hashed in the browser and only proofs go to the server.
 (function () {
   // Pure-JS SHA-256 / HMAC-SHA256, used as a fallback when crypto.subtle

@@ -47,7 +47,76 @@ type TokenPayload struct {
 	Protocol   string            `json:"protocol"`
 	Parameters map[string]string `json:"parameters"`
 	Title      string            `json:"title,omitempty"`
-	Exp        int64             `json:"exp,omitempty"`
+	// Meta labels the session for admins, e.g. {"id": "u123", "name":
+	// "Alice"}. guacweb gives no key a meaning; only /admin shows them.
+	Meta metaMap `json:"meta,omitempty"`
+	Exp  int64   `json:"exp,omitempty"`
+}
+
+// metaMap is a JSON object of strings that keeps its keys in the order the
+// JSON gives them, so labels show in the order their token lists them.
+type metaMap []metaPair
+
+type metaPair struct{ Key, Value string }
+
+func (m *metaMap) UnmarshalJSON(b []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	t, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if t == nil {
+		*m = nil
+		return nil
+	}
+	if t != json.Delim('{') {
+		return errors.New("meta: want an object of strings")
+	}
+	var out metaMap
+	at := map[string]int{}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		k, _ := t.(string)
+		var v string
+		if err := dec.Decode(&v); err != nil {
+			return fmt.Errorf("meta %q: want a string", k)
+		}
+		if i, dup := at[k]; dup {
+			out[i].Value = v // the last one wins, as in a map
+			continue
+		}
+		at[k] = len(out)
+		out = append(out, metaPair{k, v})
+	}
+	*m = out
+	return nil
+}
+
+func (m metaMap) MarshalJSON() ([]byte, error) {
+	b := []byte{'{'}
+	for i, p := range m {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		k, _ := json.Marshal(p.Key)
+		v, _ := json.Marshal(p.Value)
+		b = append(append(append(b, k...), ':'), v...)
+	}
+	return append(b, '}'), nil
+}
+
+// set returns m with key set to value, in place if key is already there.
+func (m metaMap) set(key, value string) metaMap {
+	for i := range m {
+		if m[i].Key == key {
+			m[i].Value = value
+			return m
+		}
+	}
+	return append(m, metaPair{key, value})
 }
 
 // Guacamole protocol status codes (subset). See guacamole/protocol.h upstream.
@@ -287,6 +356,7 @@ func tunnelHandler(secret []byte, guacdAddr string, reg *sessionRegistry, recs *
 				Hostname: payload.Parameters["hostname"],
 				Port:     payload.Parameters["port"],
 				Username: payload.Parameters["username"],
+				Meta:     payload.Meta,
 				Client:   client,
 				Started:  started.UTC(),
 				guacdID:  guacdID,
@@ -299,6 +369,7 @@ func tunnelHandler(secret []byte, guacdAddr string, reg *sessionRegistry, recs *
 				Hostname: s.Hostname,
 				Port:     s.Port,
 				Username: s.Username,
+				Meta:     s.Meta,
 				Client:   client,
 				Started:  started,
 			})
@@ -603,6 +674,7 @@ func handleConnectSign(w http.ResponseWriter, r *http.Request, secret []byte) {
 		Protocol   string            `json:"protocol"`
 		Parameters map[string]string `json:"parameters"`
 		Title      string            `json:"title"`
+		Meta       metaMap           `json:"meta"`
 		TTLSeconds int64             `json:"ttl_seconds"`
 	}
 	if err := json.Unmarshal([]byte(req.Payload), &p); err != nil {
@@ -621,6 +693,7 @@ func handleConnectSign(w http.ResponseWriter, r *http.Request, secret []byte) {
 		Protocol:   p.Protocol,
 		Parameters: p.Parameters,
 		Title:      p.Title,
+		Meta:       p.Meta,
 	}
 	// ttl_seconds == 0 (or omitted) mints a token without exp, i.e. one that
 	// never expires — the same as `guacweb sign` without --ttl.
@@ -832,11 +905,12 @@ func runSign(args []string) {
 		log.Fatal("GUACWEB_SECRET is required")
 	}
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: guacweb sign <protocol> [key=value ...] [--ttl=24h]")
+		fmt.Fprintln(os.Stderr, "usage: guacweb sign <protocol> [key=value ...] [--ttl=24h] [--title=…] [--meta=key=value ...]")
 		os.Exit(2)
 	}
 	var ttl time.Duration
 	var protocol, title string
+	var meta metaMap
 	params := map[string]string{}
 	for _, a := range args {
 		switch {
@@ -848,6 +922,12 @@ func runSign(args []string) {
 			ttl = d
 		case strings.HasPrefix(a, "--title="):
 			title = strings.TrimPrefix(a, "--title=")
+		case strings.HasPrefix(a, "--meta="):
+			k, v, ok := strings.Cut(strings.TrimPrefix(a, "--meta="), "=")
+			if !ok {
+				log.Fatalf("expected --meta=key=value, got %q", a)
+			}
+			meta = meta.set(k, v)
 		case protocol == "":
 			protocol = a
 		default:
@@ -858,7 +938,7 @@ func runSign(args []string) {
 			params[a[:i]] = a[i+1:]
 		}
 	}
-	p := TokenPayload{Protocol: protocol, Parameters: params, Title: title}
+	p := TokenPayload{Protocol: protocol, Parameters: params, Title: title, Meta: meta}
 	if ttl > 0 {
 		p.Exp = time.Now().Add(ttl).Unix()
 	}

@@ -1,5 +1,5 @@
 /*
- * guacweb .guac player, shared by /player and /admin.
+ * guacweb .guac player, shared by the pages that play recordings.
  *
  *   guacwebPlayer.Player        plays a recording: play/pause, seek bar,
  *                               skip back and forward, playback speed
