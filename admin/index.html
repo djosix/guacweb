@@ -238,6 +238,8 @@
   .pop-body label { max-width: 130px; overflow: hidden; color: var(--text-2); font-size: 12.5px;
                     text-overflow: ellipsis; white-space: nowrap; }
   .pop-body input { width: 100%; height: 30px; background: var(--bg); }
+  .pop-body input[aria-invalid="true"] { border-color: var(--danger); }
+  .pop-body .ferr { grid-column: 2; margin: -4px 0 0; color: var(--danger); font-size: 11.5px; line-height: 1.4; }
   .pop-sec { grid-column: 1 / -1; margin: 4px 0 0; padding-top: 12px; border-top: 1px solid var(--line-2);
              color: var(--text-3); font-size: 12px; font-weight: 500; }
   .pop-foot { display: flex; flex: none; align-items: center; gap: 6px; padding: 10px 10px 10px 14px;
@@ -1200,6 +1202,7 @@
 
   // The search box looks in every field, a filter in one. Both match part of
   // a value, in any case, and a recording shows when it passes them all.
+  // Length compares instead: see parseLength.
   const FIELDS = [
     { key: 'title', label: 'Title', get: (e) => e.meta && e.meta.title },
     { key: 'target', label: 'Target', get: (e) => e.meta && describe(e.meta).target },
@@ -1207,6 +1210,8 @@
     { key: 'client', label: 'From', get: (e) => e.meta && e.meta.client },
     { key: 'folder', label: 'Folder', get: (e) => folderOf(e.path) && folderOf(e.path) + '/' },
     { key: 'file', label: 'File', get: (e) => e.path }, // the path under the recording directory
+    { key: 'length', label: 'Length', parse: parseLength, match: lengthMatches,
+      hint: 'e.g. <5s or >1m', examples: ['<1s', '<5s', '>1m', '>10m'] },
   ];
   const filters = new Map(); // field key -> keyword; a meta key's field is 'meta:' + key
   let popOpen = false;
@@ -1221,6 +1226,62 @@
         return mm && typeof mm === 'object' && Object.prototype.hasOwnProperty.call(mm, k) ? String(mm[k]) : '';
       },
     };
+  }
+
+  // A Length filter compares the whole seconds the Length column shows:
+  // "<5s", ">=1m", both as ">10s <2m", or a length alone ("1:30") for just
+  // that one. A length is 90, 90s, 1.5m, 1m30s or 2h, or 1:30 and 1:02:03
+  // as the column writes them. Returns [[op, seconds]…], or null when the
+  // text does not read as that.
+  function parseLength(text) {
+    const s = String(text).toLowerCase().replace(/≥/g, '>=').replace(/≤/g, '<=')
+      .replace(/(\d)\s+(?=[hms]\b)/g, '$1').trim();
+    const re = /(>=|<=|>|<|=)?\s*([^\s,<>=]+)[\s,]*/y;
+    const rule = [];
+    while (re.lastIndex < s.length) {
+      const m = re.exec(s);
+      const secs = m && parseSpan(m[2]);
+      if (secs === null || secs === undefined) return null;
+      rule.push([m[1] || '=', secs]);
+    }
+    return rule.length ? rule : null;
+  }
+
+  function parseSpan(t) {
+    if (/^\d+(\.\d+)?$/.test(t)) return Number(t);
+    if (/^\d+(:\d{1,2}){1,2}$/.test(t)) {
+      const parts = t.split(':').map(Number);
+      if (parts.slice(1).some((n) => n > 59)) return null;
+      return parts.reduce((a, n) => a * 60 + n, 0);
+    }
+    const m = /^(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?$/.exec(t);
+    if (!m || !(m[1] || m[2] || m[3])) return null;
+    return Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0);
+  }
+
+  function lengthMatches(e, rule) {
+    const len = recLength(e);
+    if (!len) return false; // no known length passes no rule
+    const s = Math.floor(Math.max(0, len.ms) / 1000); // as P.fmtTime shows it
+    return rule.every(([op, v]) => (op === '<' ? s < v : op === '<=' ? s <= v : op === '>' ? s > v :
+      op === '>=' ? s >= v : s === v));
+  }
+
+  // A field that reads a rule (Length) marks text it cannot read, and
+  // filters on nothing until it can. Returns what to filter on.
+  function readField(input) {
+    const f = fieldFor(input.dataset.key);
+    const text = input.value.trim();
+    const bad = !!(f && f.parse && text && !f.parse(text));
+    const msg = document.getElementById(input.id + '-err');
+    if (bad) input.setAttribute('aria-invalid', 'true');
+    else input.removeAttribute('aria-invalid');
+    if (msg) {
+      msg.hidden = !bad;
+      if (bad) input.setAttribute('aria-describedby', msg.id);
+      else input.removeAttribute('aria-describedby');
+    }
+    return bad ? '' : text;
   }
 
   // The fields to filter on: the built-in ones, then each meta key the
@@ -1247,7 +1308,10 @@
   function clearFilters() {
     filters.clear();
     $('rec-search').value = '';
-    for (const input of $('filter-fields').querySelectorAll('input')) input.value = '';
+    for (const input of $('filter-fields').querySelectorAll('input')) {
+      input.value = '';
+      readField(input);
+    }
     recLimit = REC_PAGE;
     paintChips();
     paintRecordings();
@@ -1302,19 +1366,24 @@
       input.id = id;
       input.dataset.key = f.key;
       input.value = filters.get(f.key) || '';
-      input.placeholder = 'Any';
+      input.placeholder = f.hint || 'Any';
       input.autocomplete = 'off';
       input.spellcheck = false;
       kids.push(label, input);
-      const values = new Set();
-      for (const e of recs) {
-        const v = f.get(e);
-        if (v) values.add(String(v));
+      if (f.parse) {
+        const msg = el('p', 'ferr', 'Write a length as <5s, >=1m or >10s <2m.');
+        msg.id = id + '-err';
+        msg.hidden = true;
+        kids.push(msg);
       }
-      if (values.size && values.size <= 500) {
+      // A rule field suggests examples of one; the others, the values the
+      // recordings have.
+      const values = f.examples ? f.examples.slice()
+        : [...new Set(recs.map((e) => f.get(e)).filter(Boolean).map(String))].sort((a, b) => a.localeCompare(b));
+      if (values.length && values.length <= 500) {
         const list = el('datalist');
         list.id = id + '-values';
-        for (const v of [...values].sort((a, b) => a.localeCompare(b))) {
+        for (const v of values) {
           const o = el('option');
           o.value = v;
           list.appendChild(o);
@@ -1362,12 +1431,14 @@
   $('rec-search').addEventListener('compositionend', onSearch);
   const onField = (ev) => {
     const input = ev.target.closest('input[data-key]');
-    if (input && !ev.isComposing) setFilter(input.dataset.key, input.value);
+    if (input && !ev.isComposing) setFilter(input.dataset.key, readField(input));
   };
   $('filter-fields').addEventListener('input', onField);
   $('filter-fields').addEventListener('compositionend', onField);
   $('filter-fields').addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); closeFilters(true); }
+    if (ev.key !== 'Enter' || ev.isComposing) return;
+    ev.preventDefault();
+    if (ev.target.getAttribute('aria-invalid') !== 'true') closeFilters(true); // else stay, to fix it
   });
   $('filter-btn').addEventListener('click', () => { if (popOpen) closeFilters(true); else openFilters(); });
   $('filter-done').addEventListener('click', () => closeFilters(true));
@@ -1383,7 +1454,10 @@
     if (x) {
       const i = [...$('filter-chips').querySelectorAll('.fchip-x')].indexOf(x);
       const input = [...$('filter-fields').querySelectorAll('input')].find((n) => n.dataset.key === x.dataset.key);
-      if (input) input.value = '';
+      if (input) {
+        input.value = '';
+        readField(input);
+      }
       setFilter(x.dataset.key, '');
       const rest = [...$('filter-chips').querySelectorAll('.fchip-x')];
       (rest[Math.min(i, rest.length - 1)] || $('filter-btn')).focus();
@@ -1417,12 +1491,23 @@
 
   function filterRecordings() {
     const terms = $('rec-search').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const checks = [...filters].map(([key, want]) => [fieldFor(key), want.toLowerCase()]).filter(([f]) => f);
-    return recs.filter((e) => {
-      for (const [f, want] of checks) {
-        const v = f.get(e);
-        if (!v || !String(v).toLowerCase().includes(want)) return false;
+    const checks = [];
+    for (const [key, want] of filters) {
+      const f = fieldFor(key);
+      if (!f) continue;
+      if (f.parse) {
+        const rule = f.parse(want);
+        if (rule) checks.push((e) => f.match(e, rule));
+        continue;
       }
+      const w = want.toLowerCase();
+      checks.push((e) => {
+        const v = f.get(e);
+        return !!v && String(v).toLowerCase().includes(w);
+      });
+    }
+    return recs.filter((e) => {
+      for (const ok of checks) if (!ok(e)) return false;
       if (terms.length) {
         const text = searchText(e);
         for (const t of terms) if (!text.includes(t)) return false;
