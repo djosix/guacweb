@@ -23,10 +23,7 @@ name: guacweb
 
 services:
   guacd:
-    image: guacamole/guacd:1.5.5
-    # The official guacd image only ships linux/amd64. Pin it so Docker on
-    # Apple Silicon emulates instead of refusing.
-    platform: linux/amd64
+    image: guacamole/guacd:1.6.0
     restart: unless-stopped
 
   guacweb:

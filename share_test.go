@@ -1681,3 +1681,126 @@ func TestShareMalformed(t *testing.T) {
 	b.raw([]byte("x;"))
 	b.ended()
 }
+
+func TestMetaKeys(t *testing.T) {
+	for proto, want := range map[string]bool{
+		"ssh": true, " SSH ": true, "telnet": true, "kubernetes": true,
+		"rdp": false, "vnc": false, "": false,
+	} {
+		if got := terminalProtocol(proto); got != want {
+			t.Errorf("terminalProtocol(%q) = %v", proto, got)
+		}
+	}
+	for _, c := range []struct {
+		inst []string
+		want bool
+	}{
+		{[]string{"key", "65511", "1"}, true},
+		{[]string{"key", "65512", "0"}, true},
+		{[]string{"key", "99", "1"}, false},
+		{[]string{"key", "65507", "1"}, false}, // Control_L
+		{[]string{"key"}, false},
+		{[]string{"mouse", "65511", "1"}, false},
+	} {
+		if got := metaKey(c.inst); got != c.want {
+			t.Errorf("metaKey(%q) = %v", c.inst, got)
+		}
+	}
+
+	frame := func(insts ...[]string) []byte {
+		var b []byte
+		for _, inst := range insts {
+			b = append(b, encodeInstruction(inst...)...)
+		}
+		return b
+	}
+	for _, c := range []struct {
+		name     string
+		in, want []byte
+	}{
+		{"no keys", frame([]string{"mouse", "1", "2", "0"}, []string{"sync", "5"}), frame([]string{"mouse", "1", "2", "0"}, []string{"sync", "5"})},
+		{"no Meta", frame([]string{"key", "99", "1"}, []string{"key", "99", "0"}), frame([]string{"key", "99", "1"}, []string{"key", "99", "0"})},
+		{"Meta around c", frame([]string{"key", "65511", "1"}, []string{"key", "99", "1"}, []string{"key", "99", "0"}, []string{"key", "65511", "0"}),
+			frame([]string{"key", "99", "1"}, []string{"key", "99", "0"})},
+		{"right Meta alone", frame([]string{"key", "65512", "1"}), nil},
+		{"Meta among others", frame([]string{"sync", "1"}, []string{"key", "65511", "1"}, []string{"size", "800", "600", "96"}),
+			frame([]string{"sync", "1"}, []string{"size", "800", "600", "96"})},
+		{"Meta's number elsewhere", frame([]string{"clipboard", "3", "text/plain"}, []string{"blob", "3", "My5rZXksNS42NTUxMSwxLjE7"}, []string{"key", "65511", "1"}),
+			frame([]string{"clipboard", "3", "text/plain"}, []string{"blob", "3", "My5rZXksNS42NTUxMSwxLjE7"})},
+		{"unreadable", []byte("3.key,5.65511,1.1;3.key,2.9"), []byte("3.key,5.65511,1.1;3.key,2.9")},
+	} {
+		if got := dropMetaKeys(c.in); string(got) != string(c.want) {
+			t.Errorf("%s: dropMetaKeys(%q) = %q, want %q", c.name, c.in, got, c.want)
+		}
+	}
+}
+
+// guacd 1.6.0's terminal ignores "c" and pastes on "v" while anyone's Meta
+// is down, so no page's Meta reaches a terminal: not the owner's, nor a
+// participant's, nor an admin's. A remote desktop still gets it.
+func TestTerminalDropsMeta(t *testing.T) {
+	srv, g := shareServer(t, 0, nil)
+	meta := [][]string{{"key", "65511", "1"}, {"key", "99", "1"}, {"key", "99", "0"}, {"key", "65512", "1"}, {"key", "65512", "0"}, {"key", "65511", "0"}}
+	withSync := func(id string) [][]string { return append(append([][]string{}, meta...), []string{"sync", id}) }
+	keysOf := func(insts [][]string) []string {
+		var out []string
+		for _, inst := range insts {
+			if inst[0] == "key" {
+				out = append(out, inst[1]+"/"+inst[2])
+			}
+		}
+		return out
+	}
+	terminalKeys := []string{"99/1", "99/0"}
+	desktopKeys := []string{"65511/1", "99/1", "99/0", "65512/1", "65512/0", "65511/0"}
+	vnc := signToken(TokenPayload{Protocol: "vnc", Parameters: map[string]string{"hostname": "10.0.0.8", "port": "5900"}}, []byte(testSecret))
+
+	// The owner of a session of their own.
+	a := openPage(t, srv, shareToken(""), tabA, 1001)
+	a.until("sync", "1")
+	ca := g.find(t, "the SSH owner", func(c *fakeConn) bool { return isOwner(c) && c.width == "1001" })
+	a.frame(withSync("o1")...)
+	if got := keysOf(ca.until(t, "sync", "o1")); !reflect.DeepEqual(got, terminalKeys) {
+		t.Fatalf("SSH owner's keys reached guacd as %q", got)
+	}
+	v := openPage(t, srv, vnc, tabB, 1002)
+	v.until("sync", "1")
+	cv := g.find(t, "the VNC owner", func(c *fakeConn) bool { return isOwner(c) && c.width == "1002" })
+	v.frame(withSync("v1")...)
+	if got := keysOf(cv.until(t, "sync", "v1")); !reflect.DeepEqual(got, desktopKeys) {
+		t.Fatalf("VNC owner's keys reached guacd as %q", got)
+	}
+
+	// An admin in control of each.
+	adm := newAdmin(t, srv)
+	list := adm.waitSessions("both listed", func(s []liveSession) bool { return len(s) == 2 })
+	ownerOf := map[string]*fakeConn{"ssh": ca, "vnc": cv}
+	for _, s := range list {
+		ctl := adm.view(s.ID, true)
+		ctl.until("sync", "1")
+		cc := g.find(t, "the admin's control of "+s.Protocol, func(c *fakeConn) bool {
+			return c.width == "1280" && c.connect[argReadOnly] == "" && c.selected == ownerOf[s.Protocol].id
+		})
+		ctl.frame(withSync("c1")...)
+		want := terminalKeys
+		if s.Protocol == "vnc" {
+			want = desktopKeys
+		}
+		if got := keysOf(cc.until(t, "sync", "c1")); !reflect.DeepEqual(got, want) {
+			t.Fatalf("admin's keys reached guacd's %s as %q", s.Protocol, got)
+		}
+		ctl.close()
+	}
+	a.close()
+	v.close()
+
+	// A participant with control of a shared terminal.
+	tok := shareToken(shareSingle)
+	p := openPage(t, srv, tok, tabA, 1003)
+	p.state(func(st shareState) bool { return st.Control })
+	cp := joined(t, g, 1003)
+	p.frame(withSync("p1")...)
+	if got := keysOf(cp.until(t, "sync", "p1")); !reflect.DeepEqual(got, terminalKeys) {
+		t.Fatalf("participant's keys reached guacd as %q", got)
+	}
+}

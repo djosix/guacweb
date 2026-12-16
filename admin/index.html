@@ -326,13 +326,19 @@
                   padding: 8px 12px 8px 18px; border-bottom: 1px solid var(--line); background: var(--bg); }
   .heading { display: grid; flex: 1 1 320px; gap: 2px; min-width: 0; margin-right: 10px; }
   .heading .age { margin-left: 4px; padding-left: 0; }
-  #focus-stage { position: relative; flex: 1; overflow: hidden; }
+  /* A drag that starts beside the session's screen selects nothing of the
+     page, which the browser's copy would take in place of the session's. */
+  #focus-stage { position: relative; flex: 1; overflow: hidden; isolation: isolate;
+                 -webkit-user-select: none; user-select: none; }
   #focus-stage:focus { outline: none; }
   #pov-stage { position: relative; flex: 1; min-height: 0; }
 
   /* In control of a session, the stage takes the keys and the pointer, and
-     the accent around it says so. */
-  #focus-stage.control { box-shadow: inset 0 0 0 2px var(--accent); }
+     the accent around it says so, drawn over the session's screen: the
+     screen's layers would hide a border of the stage's own. */
+  #focus-stage > .center { z-index: 0; }
+  #focus-stage.control::after { content: ""; position: absolute; inset: 0; z-index: 1;
+                                box-shadow: inset 0 0 0 2px var(--accent); pointer-events: none; }
   #focus-control.on { border-color: rgba(126, 166, 255, .55); background: var(--accent-bg); color: var(--text); }
 
   /* Who is in a shared session: one row each, their labels under it. */
@@ -509,7 +515,7 @@
       </div>
     </div>
     <button class="btn outline" id="focus-control" type="button"
-            data-tip="Type and point in this session. Nobody in it is told, but what you do shows on their screens. In a terminal: keys and the scroll wheel.">Take control</button>
+            data-tip="Type, point and paste in this session. Nobody in it is told, but what you do shows on their screens, what you select in a terminal too.">Take control</button>
     <button class="btn" id="focus-close" type="button">Close <kbd>Esc</kbd></button>
   </div>
   <div id="focus-stage" tabindex="-1"></div>
@@ -948,49 +954,107 @@
 
   // ------------------------------------------------------------- control
 
-  // In control of a session, the admin's keys and pointer go to it through
-  // guacweb, which passes on keys, the pointer and the clipboard, never a
-  // screen size or a terminal's look, and tells nobody in the session. What
-  // the admin does still shows on everyone's screen. guacd shows every user
+  // In control of a session, the admin's keys, pointer and clipboard go to
+  // it through guacweb, which never passes on a screen size or a terminal's
+  // look, and tells nobody in the session. What the admin does still shows
+  // on everyone's screen, a terminal's selection too: guacd draws it for all
+  // and sends the text to all, as it does anyone's. guacd shows every user
   // where the others point; guacweb keeps the admin's pointer from them.
-  //
-  // A terminal gets the keys and the scroll wheel alone: a click there
-  // selects text on everyone's screen and puts it on their clipboards.
   const TERMINALS = ['ssh', 'telnet', 'kubernetes'];
   const isTerminal = (t) => TERMINALS.includes(String(t.info.protocol).toLowerCase());
 
   function pointTo(t, client, display) {
     const mouse = new Guacamole.Mouse(display.getElement());
-    const terminal = isTerminal(t);
-    let localCursor = false, wheel = false;
-    if (!terminal) {
-      display.oncursor = (canvas, x, y) => {
-        localCursor = mouse.setCursor(canvas, x, y);
-        display.showCursor(!localCursor);
-      };
-    }
+    t.remoteCopy = '';
+    let localCursor = false;
+    display.oncursor = (canvas, x, y) => {
+      localCursor = mouse.setCursor(canvas, x, y);
+      display.showCursor(!localCursor);
+    };
+    let leftDown = false;
     const send = (state) => {
       if (t.client !== client) return;
-      $('focus-stage').focus({ preventScroll: true });
-      if (terminal) {
-        const turning = state.up || state.down;
-        if (!turning && !wheel) return;
-        wheel = turning;
-        state = new Guacamole.Mouse.State(state.x, state.y, false, false, false, state.up, state.down);
-      } else {
-        display.showCursor(!localCursor);
+      const stage = $('focus-stage');
+      if (document.activeElement !== stage) stage.focus({ preventScroll: true });
+      if (state.left !== leftDown) {
+        leftDown = state.left;
+        if (leftDown) {
+          // A selection starting in the session ends any of this page's,
+          // so that the browser's copy takes the session's.
+          const sel = window.getSelection();
+          if (sel && !sel.isCollapsed) sel.removeAllRanges();
+        } else {
+          t.inputAt = Date.now();
+        }
       }
+      display.showCursor(!localCursor);
       client.sendMouseState(state, true);
     };
     mouse.onmousedown = mouse.onmouseup = mouse.onmousemove = send;
     display.getElement().addEventListener('contextmenu', (e) => e.preventDefault());
+
+    // The session's clipboard, which guacd sends to everyone in it each time
+    // it changes (in a terminal, each time someone selects text), is kept for
+    // the browser's copy (below). When it changes within 2 seconds of the
+    // admin's own click or key, it goes to the system clipboard too, where
+    // the browser lets it; otherwise the admin's is left alone.
+    client.onclipboard = (stream, mimetype) => {
+      if (!/^text\//.test(mimetype)) {
+        stream.sendAck('unsupported', Guacamole.Status.Code.UNSUPPORTED);
+        return;
+      }
+      const reader = new Guacamole.StringReader(stream);
+      let text = '';
+      reader.ontext = (s) => { text += s; };
+      reader.onend = () => {
+        if (t.client !== client) return;
+        t.remoteCopy = text;
+        if (Date.now() - (t.inputAt || 0) < 2000 && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).catch(() => {});
+        }
+      };
+    };
   }
 
+  // The browser's copy and paste in control of a session: ⌘C and ⌘V in a
+  // terminal on a Mac, or the Edit menu. Copy takes the session's clipboard,
+  // unless text of this page is selected. Paste gives the session the text;
+  // in a terminal it then presses guacd's own paste key, Ctrl+Shift+V
+  // (Ctrl with a capital V), to type it.
+  const inControl = () => (focused && focused.control && focused.client ? focused : null);
+  const inField = (e) => e.target instanceof Element && !!e.target.closest('input, textarea, select, [contenteditable]');
+  document.addEventListener('copy', (e) => {
+    const t = inControl();
+    if (!t || !t.remoteCopy || !e.clipboardData || inField(e)) return;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) return;
+    e.clipboardData.setData('text/plain', t.remoteCopy);
+    e.preventDefault();
+  });
+  document.addEventListener('paste', (e) => {
+    const t = inControl();
+    if (!t || inField(e)) return;
+    const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+    if (!text) return;
+    e.preventDefault();
+    const client = t.client;
+    const writer = new Guacamole.StringWriter(client.createClipboardStream('text/plain'));
+    writer.sendText(text);
+    writer.sendEnd();
+    if (!isTerminal(t)) return;
+    const ctrl = sentDown.has(0xFFE3); // Control_L, already down
+    if (!ctrl) client.sendKeyEvent(1, 0xFFE3);
+    client.sendKeyEvent(1, 0x56); // V
+    client.sendKeyEvent(0, 0x56);
+    if (!ctrl) client.sendKeyEvent(0, 0xFFE3);
+  });
+
   // Keys go to the session in focus while the admin is in control of it, Esc
-  // included. On a Mac, ⌘ stays the browser's in a terminal, as on the
-  // session page.
+  // included. In a terminal, Meta (⌘ on a Mac, the Windows key elsewhere)
+  // and keys pressed with it stay the browser's, as on the session page:
+  // guacd 1.6.0's terminal keeps one Meta for everyone in the session and,
+  // while it is down, drops "c" and pastes on "v".
   const keyboard = new Guacamole.Keyboard(document);
-  const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || '');
   const CMD = [0xFFE7, 0xFFE8]; // Meta_L, Meta_R
   const sentDown = new Set();
   let keysTo = null;           // the client keys go to
@@ -1007,16 +1071,22 @@
     }
     const terminal = isTerminal(t);
     keyboard.onkeydown = (k) => {
-      if (mac && terminal && (CMD.includes(k) || keyboard.modifiers.meta)) return true;
+      if (terminal && (CMD.includes(k) || keyboard.modifiers.meta)) return true;
       sentDown.add(k);
       client.sendKeyEvent(1, k);
       return false;
     };
     keyboard.onkeyup = (k) => {
-      if (sentDown.delete(k)) client.sendKeyEvent(0, k);
+      if (sentDown.delete(k)) {
+        client.sendKeyEvent(0, k);
+        t.inputAt = Date.now();
+      }
       return false;
     };
   }
+  // A key held as the window loses focus comes up elsewhere, and the session
+  // would keep it down, for everyone in it: let go of all of them instead.
+  window.addEventListener('blur', () => keyboard.reset());
 
   function paintControl() {
     const t = focused;

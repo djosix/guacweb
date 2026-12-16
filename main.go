@@ -444,12 +444,16 @@ func serveOwner(t *tunnel, guacdAddr string, reg *sessionRegistry, recs *recordi
 			reg.remove(id)
 		}, rec
 	}
-	t.bridge(guacdAddr, p, ci, tunnelOptions{label: p.Protocol, onReady: onReady, echo: echo})
+	t.bridge(guacdAddr, p, ci, tunnelOptions{label: p.Protocol, onReady: onReady, echo: echo,
+		dropMeta: terminalProtocol(p.Protocol)})
 }
 
 type tunnelOptions struct {
 	// label names the tunnel in logs.
 	label string
+	// dropMeta keeps the page's Meta key events from guacd: a terminal's
+	// (see metaKey).
+	dropMeta bool
 	// onReady, if set, is called once with guacd's connection ID when guacd
 	// sends `ready`. The returned func, if any, runs when the tunnel closes.
 	// If it returns a recording, the rest of the session is recorded to it.
@@ -721,6 +725,11 @@ func (t *tunnel) bridge(guacdAddr string, p *TokenPayload, ci clientInfo, opt tu
 					return
 				}
 				if len(data) == 0 {
+					continue
+				}
+			}
+			if opt.dropMeta {
+				if data = dropMetaKeys(data); len(data) == 0 {
 					continue
 				}
 			}

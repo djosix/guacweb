@@ -87,6 +87,54 @@ func shareMode(p *TokenPayload) string {
 
 func tokenReadOnly(p *TokenPayload) bool { return p.Parameters["read-only"] == "true" }
 
+// terminalProtocol says whether guacd draws a protocol's sessions as its own
+// terminal.
+func terminalProtocol(protocol string) bool {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case "ssh", "telnet", "kubernetes":
+		return true
+	}
+	return false
+}
+
+// metaKey says whether inst presses or releases Meta (Meta_L, Meta_R).
+//
+// guacd 1.6.0's terminal keeps one Meta state for its whole connection, and
+// while Meta is down it ignores "c" and pastes on "v": its Cmd+C and Cmd+V.
+// A page that sends Meta down and never up, as when its window loses focus
+// with the key held, so leaves "c" and "v" broken for everyone in the session
+// until someone presses Meta again. guacd has no other use for Meta in a
+// terminal, so guacweb never passes it on there.
+func metaKey(inst []string) bool {
+	return len(inst) >= 2 && inst[0] == "key" && (inst[1] == "65511" || inst[1] == "65512")
+}
+
+// dropMetaKeys returns a page's frame for a terminal without its Meta key
+// events (see metaKey). A frame it cannot read goes on as it is, for guacd to
+// judge, as it did before guacweb read any.
+func dropMetaKeys(data []byte) []byte {
+	if !bytes.Contains(data, []byte("3.key,")) {
+		return data
+	}
+	insts, err := parseFrame(data)
+	if err != nil {
+		return data
+	}
+	var out []byte
+	dropped := false
+	for _, inst := range insts {
+		if metaKey(inst) {
+			dropped = true
+			continue
+		}
+		out = append(out, encodeInstruction(inst...)...)
+	}
+	if !dropped {
+		return data
+	}
+	return out
+}
+
 // guacd's default port for each protocol, for a token that names none.
 var defaultPorts = map[string]string{
 	"ssh": "22", "telnet": "23", "rdp": "3389", "vnc": "5900", "kubernetes": "8080",
@@ -355,6 +403,9 @@ type sharedSession struct {
 	ci     clientInfo    // and its page's handshake
 	client string        // and its address
 	echo   *pointerEcho
+	// terminal: guacd draws the session as its terminal, where nobody's
+	// Meta key is passed on (see metaKey).
+	terminal bool
 
 	ready     chan struct{} // closed once guacdID or startErr is set
 	readyOnce sync.Once
@@ -389,8 +440,9 @@ type hold struct {
 func newSharedSession(r *sessionRegistry, key, mode string, tok *TokenPayload, ci clientInfo, client string) *sharedSession {
 	return &sharedSession{
 		reg: r, key: key, mode: mode, token: tok, ci: ci, client: client,
-		echo:  &pointerEcho{},
-		ready: make(chan struct{}), ended: make(chan struct{}),
+		echo:     &pointerEcho{},
+		terminal: terminalProtocol(tok.Protocol),
+		ready:    make(chan struct{}), ended: make(chan struct{}),
 		seats: map[string]seat{},
 	}
 }
@@ -510,7 +562,9 @@ func (p *participant) allowedLocked(inst []string) bool {
 	switch inst[0] {
 	case "", "sync", "ack", "nop", "disconnect":
 		return true
-	case "key", "mouse", "touch":
+	case "key":
+		return p.input.Load() && !(p.s.terminal && metaKey(inst))
+	case "mouse", "touch":
 		return p.input.Load()
 	case "clipboard", "file", "pipe":
 		if p.input.Load() && len(inst) >= 2 {
@@ -1339,10 +1393,11 @@ func serveParticipant(t *tunnel, guacdAddr string, recs *recordingStore, a admis
 // pointer and clipboard, never a display size or a terminal's look, which
 // would change everyone's screen.
 type adminGate struct {
-	mu   sync.Mutex
-	w    func([]byte) error
-	echo *pointerEcho
-	held heldInput
+	mu       sync.Mutex
+	w        func([]byte) error
+	echo     *pointerEcho
+	terminal bool // so no Meta key is passed on (see metaKey)
+	held     heldInput
 }
 
 func (g *adminGate) fromBrowser(data []byte) error {
@@ -1356,8 +1411,10 @@ func (g *adminGate) fromBrowser(data []byte) error {
 	for _, inst := range insts {
 		ok := false
 		switch inst[0] {
-		case "", "sync", "ack", "nop", "disconnect", "key", "touch":
+		case "", "sync", "ack", "nop", "disconnect", "touch":
 			ok = true
+		case "key":
+			ok = !(g.terminal && metaKey(inst))
 		case "mouse":
 			ok = true
 			if len(inst) >= 3 {

@@ -159,10 +159,11 @@ func (r *sessionRegistry) list() []liveSession {
 
 // watched is what an admin's tunnel needs of the session it shows.
 type watched struct {
-	guacdID string
-	closed  <-chan struct{}
-	echo    *pointerEcho
-	release func() // called when the admin leaves
+	guacdID  string
+	closed   <-chan struct{}
+	echo     *pointerEcho
+	release  func() // called when the admin leaves
+	terminal bool   // guacd draws it as its terminal
 }
 
 // watch looks up a session for an admin and counts the admin in.
@@ -182,7 +183,7 @@ func (r *sessionRegistry) watch(id string) (watched, bool) {
 			r.mu.Unlock()
 		})
 	}
-	return watched{s.guacdID, s.closed, s.echo, release}, true
+	return watched{s.guacdID, s.closed, s.echo, release, terminalProtocol(s.Protocol)}, true
 }
 
 // Admin login proofs are "<exp>.<nonce>.<hex hmac>" with
@@ -487,7 +488,7 @@ func registerAdmin(mux *http.ServeMux, auth *adminAuth, reg *sessionRegistry, re
 			// keyboard, pointer and clipboard alone (see adminGate). Nobody
 			// in the session is told.
 			p.Parameters["read-only"] = ""
-			g := &adminGate{echo: ws.echo}
+			g := &adminGate{echo: ws.echo, terminal: ws.terminal}
 			opt = tunnelOptions{
 				label:   "control " + id,
 				input:   g.fromBrowser,

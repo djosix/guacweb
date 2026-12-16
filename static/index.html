@@ -324,13 +324,16 @@
 
   // Keyboard
   const keyboard = new Guacamole.Keyboard(document);
-  // On a Mac, ⌘ belongs to the browser in a terminal, as it does to
-  // Terminal.app: guacd's terminal has no use for it and typed ⌘R as "r".
-  // Neither ⌘ nor a key pressed with it reaches the remote, and the browser
-  // does what the shortcut does: ⌘R reloads, ⌘V pastes (see the terminal's
-  // paste below). A remote desktop still gets ⌘.
-  const CMD = [0xFFE7, 0xFFE8]; // Meta_L, Meta_R: ⌘ to Guacamole.Keyboard
-  const browsersKey = (k) => mac && terminal && (CMD.includes(k) || keyboard.modifiers.meta);
+  // In a terminal, Meta (⌘ on a Mac, the Windows key elsewhere) belongs to
+  // the browser, as ⌘ does to Terminal.app. guacd 1.5.5's terminal typed ⌘R
+  // as "r"; 1.6.0's keeps one Meta for everyone in the session, and while it
+  // is down drops "c" and pastes on "v", so a Meta whose release went to
+  // another window broke both for all. Neither Meta nor a key pressed with it
+  // reaches the remote, and the browser does what the shortcut does: ⌘R
+  // reloads, ⌘V pastes (see the terminal's paste below). A remote desktop
+  // still gets Meta.
+  const CMD = [0xFFE7, 0xFFE8]; // Meta_L, Meta_R: ⌘ or the Windows key
+  const browsersKey = (k) => terminal && (CMD.includes(k) || keyboard.modifiers.meta);
   const sentDown = new Set(); // keys the remote was told are down
   const keyDown = (k) => {
     if (browsersKey(k)) return true; // not prevented, so the browser acts
@@ -358,6 +361,10 @@
       keyboard.onkeydown = keyboard.onkeyup = null;
     }
   }
+  // A key held as the window loses focus (Ctrl+Tab to another tab, ⌘Tab or
+  // Alt+Tab to another app) comes up elsewhere, and the remote would keep it
+  // down: for everyone, in a shared session. Let go of all of them instead.
+  window.addEventListener('blur', () => keyboard.reset());
 
   // Mouse
   const mouse = new Guacamole.Mouse(display.getElement());
