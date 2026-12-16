@@ -67,10 +67,10 @@ browser  ──WebSocket──▶  guacweb  ──TCP──▶  guacd  ──RDP
 `guacweb`:
 
 1. Verifies the `?token=` HMAC-SHA256 signature against `GUACWEB_SECRET`.
-2. Dials `guacd` and runs the Guacamole protocol handshake (`select` → `args` → `size`/`audio`/`video`/`image`/`timezone` → `connect`) using the connection settings from the token payload. The one exception is a terminal's `color-scheme`: the session page may send the colors its user picked, which guacd would let them change during the session anyway, and so not for a read-only session (see the notes on terminals under [Token examples by protocol](#token-examples-by-protocol)).
-3. Upgrades the browser request to a WebSocket and bridges Guacamole protocol frames in both directions.
+2. Dials `guacd` and runs the Guacamole protocol handshake (`select` → `args` → `size`/`audio`/`video`/`image`/`timezone` → `connect`) using the connection settings from the token payload. The one exception is a terminal's `color-scheme`: the session page may send the colors its user picked, which guacd would let them change during the session anyway, and so not for a read-only session (see the notes on terminals under [Token examples by protocol](#token-examples-by-protocol)). For a token that [shares its target](#sharing-a-connection), it joins the target's open guacd connection instead, or opens it.
+3. Upgrades the browser request to a WebSocket and bridges Guacamole protocol frames in both directions. The page is told `ready` with `$guacweb` in place of guacd's connection ID, which never leaves the server.
 
-There is no database, no user store, no session store. The token *is* the session. (Open sessions are also kept in memory so the [admin console](#admin-console-admin) can list and watch them.)
+There is no database, no user store, no session store. The token *is* the session. (Open sessions are also kept in memory so the [admin console](#admin-console-admin) can list and watch them, and so pages on one target can share a session.)
 
 ## Environment variables
 
@@ -86,6 +86,7 @@ There is no database, no user store, no session store. The token *is* the sessio
 | `GUACWEB_RECORDING` | *(unset: off)* | `on` or `off` (also `1`/`0`, `true`/`false`, `yes`/`no`): whether sessions are [recorded](#session-recording) by default. An admin can override it in `/admin`. |
 | `GUACWEB_RECORDING_DIR` | `./videos` | Where recordings go, relative to the working directory (`/` in the image, so `/videos`). Read recursively: recordings in subfolders are listed too. |
 | `GUACWEB_RECORDING_MAX_SIZE` | `10GiB` | When recordings under the directory pass this size, the oldest are deleted. Takes `500M`, `10GiB`, `1T` or plain bytes (powers of 1024). `0` means no limit. |
+| `GUACWEB_SHARE_GRACE` | `10s` | How long a [shared session](#sharing-a-connection) keeps the place of someone who left, and stays open after the last person left, so that a reload comes back to it. A duration such as `10s` or `1m`; `0` lets go at once. |
 | `TZ` | *(system; UTC in the image)* | Time zone of recording file names, e.g. `Asia/Taipei`. The binary carries its own time zone data. |
 
 ## Token format
@@ -111,6 +112,7 @@ Payload:
     "id": "u123",
     "name": "Alice"
   },
+  "share": "single-operator",
   "exp": 1735689600
 }
 ```
@@ -125,9 +127,11 @@ Payload:
 - The session page never shows them. Still, a token is signed, not encrypted: whoever holds it can read its `meta`, just like its `parameters`.
 - Versions of `guacweb` without `meta` ignore it, so signers can add it before `guacweb` is upgraded.
 
+`share` is optional: what happens when someone else opens the same target. `separate` (the default), `single-operator`, `multi-operator` or `exclusive`; see [Sharing a connection](#sharing-a-connection). Any other value makes the token invalid. Versions of `guacweb` without `share` ignore it and keep every session separate.
+
 ### Token examples by protocol
 
-The bundled `sign` subcommand prints a token to stdout. Examples assume `GUACWEB_SECRET` is exported. `--title=…` sets the page title, and `--meta=key=value`, once per pair, sets `meta`.
+The bundled `sign` subcommand prints a token to stdout. Examples assume `GUACWEB_SECRET` is exported. `--title=…` sets the page title, `--meta=key=value`, once per pair, sets `meta`, and `--share=…` sets `share`.
 
 **SSH** &mdash; password auth:
 
@@ -255,9 +259,69 @@ GUACWEB_SECRET=… guacweb sign rdp \
 
 The browser then opens `https://guacweb.example.com/?token=<token>` and lands directly in the remote session.
 
+## Sharing a connection
+
+A token's `share` says what happens when several people open the same target:
+
+| `share` | Someone who opens a target already open |
+| --- | --- |
+| `separate` *(default)* | gets a session of their own, as if nobody else were there. |
+| `single-operator` | joins the session open there and watches. One person at a time has control: the first to come, until they give it to someone else or leave. |
+| `multi-operator` | joins the session open there, and everyone in it types and points. |
+| `exclusive` | is turned away until the session there ends: *Someone else is using this connection.* |
+
+**The same target.** Two tokens are for the same target when they have the same protocol, `hostname` (in any case), `port` (a missing port is the protocol's default) and `username` (exactly), and also, for RDP, the same `domain`, `preconnection-id` and `preconnection-blob`; for VNC, the same `dest-host` and `dest-port`; for Kubernetes, the same `namespace`, `pod` and `container`. No other parameter counts, the password included: a page that joins gets the session already there, with its settings. Joining takes a signed token for the target, not its password.
+
+**The first mode wins.** While a session is open on a target, its mode is the target's, whatever the next token says. Once the last session there has ended, the next token's mode applies.
+
+### How a shared session works
+
+In every mode but `separate`, guacweb opens the target's guacd connection itself and joins each page to it, as guacd's own connection sharing does for guacamole-client. guacd lets every user who joins type, so guacweb decides who may:
+
+- Only while a page has control does guacweb pass on its keys, pointer, clipboard and uploads. When it loses control, guacweb lets go of any key or button it held down.
+- Only one page sets the screen size and a terminal's colors: the person in control in `single-operator`; in `multi-operator`, whoever has been in the session longest.
+- A read-only token (`read-only=true`) joins read-only in guacd as well, and never gets control.
+
+Each page shows what it may do in a tab at the top: *Watching as K7QM*, *You have control* with how many are watching, or *Shared control*. In a terminal the tab sits at the top right, next to the text size tab; on a desktop it sits in the middle, tucked up but for a colored edge, and comes down under the pointer, so that it never covers windows' buttons. Its panel lists everyone by a four-letter ID that guacweb gives each page. In `single-operator`, whoever has control gives it to someone in the list; someone watching who wants it tells them their ID. Someone watching sees where the person in control points.
+
+When the person in control leaves, their control waits for them for `GUACWEB_SHARE_GRACE` (10 seconds), and a reload takes it back. Then it goes to whoever has been there longest. When the last person leaves, the session stays open for as long, so that a reload does not start a new one; then guacweb closes it. A page keeps its place through a reload by an ID kept for its browser tab (`sessionStorage`), sent on the tunnel as `tab=` and never shown to anyone. A copy of the tab with the same ID takes the place over, and the first page is told *This session was opened again in another tab.*; a reload gives it a new ID.
+
+When the remote side ends the connection, everyone in the session gets the same error.
+
+A few things work differently in a shared session:
+
+- guacd sends files from the remote side (downloads, SFTP) to the connection's owner, which in a shared session is guacweb itself, and guacweb turns them down. Uploads work for whoever has control.
+- A terminal's text size and colors are everyone's: whoever sets the screen changes them for all, and the change is not kept for their later sessions. The session starts with the token's. (In `exclusive` they are the one person's, as in `separate`.)
+- A recording is made once for the session, from guacweb's own connection: what guacd draws, and where anyone points.
+
+### Checking before opening (`POST /api/check`)
+
+A site can ask whether a page opened now with a token would get in, and as what:
+
+```bash
+curl -s https://guacweb.example.com/api/check \
+    -H 'Content-Type: application/json' \
+    -d '{"token": "eyJwcm90b2NvbCI6InNzaCIs..."}'
+# → {"ok":true,"share":"single-operator","role":"viewer","connected":2}
+```
+
+The token is the credential, as on the tunnel: no cookie, and any origin may call it (`Access-Control-Allow-Origin: *`). `tab` is optional: a page's tab ID (`sessionStorage["guacweb.tab"]` on guacweb's origin), to ask about that page coming back.
+
+| Field | Meaning |
+| --- | --- |
+| `ok` | Whether a page opened now gets in. |
+| `share` | The mode the target follows now: its open session's, else the token's. |
+| `role` | When `ok`: `operator`, who has control at once (everyone, in `multi-operator`), or `viewer`, who watches. A read-only token is always `viewer`. |
+| `resume` | `true` if `tab` has a place in the session, an open page or control kept for it, which it would take back. |
+| `reason` | When not `ok`: `in-use`, an `exclusive` session is open there, or `held`, its person just left and their place is kept for them. |
+| `retry_after` | With `held`: the seconds until the place is free. |
+| `connected` | How many pages have the target open. Admins are never counted. |
+
+A bad body gets `400 {"error": "bad json"}`; a missing or bad token gets `401 {"error": "missing token"}` or `{"error": "invalid token: …"}`. The answer holds for the moment it is given: someone may take an `exclusive` target, or hand control on, before the page opens.
+
 ## Manual connect form (`/connect`)
 
-For ad-hoc use by anyone who knows the secret, `guacweb` ships a tiny built-in form at `/connect`. The user picks a protocol, fills the connection fields, types the secret, and clicks Connect. The **Token** section holds what goes into the token besides the connection: the page title, the token's [`meta`](#token-format) (**+ Add** a row per key and value; blank rows are skipped), when it expires, and the secret that signs it.
+For ad-hoc use by anyone who knows the secret, `guacweb` ships a tiny built-in form at `/connect`. The user picks a protocol, fills the connection fields, types the secret, and clicks Connect. The **Token** section holds what goes into the token besides the connection: the page title, what happens when others open the same connection (the token's [`share`](#sharing-a-connection)), the token's [`meta`](#token-format) (**+ Add** a row per key and value; blank rows are skipped), when it expires, and the secret that signs it.
 
 The secret never leaves the browser. The page does:
 
@@ -277,7 +341,7 @@ Note: `/connect` requires a secure context for `crypto.subtle` — use HTTPS in 
 
 ## Admin console (`/admin`)
 
-`/admin` shows every open session as a live, read-only thumbnail. Click one to watch it full-window. Its **Recordings** tab plays, downloads, converts and deletes [session recordings](#session-recording). A token's [`meta`](#token-format) shows on its session and recording as `[key value]` labels, so you can tell who is on which screen. Anyone who knows `GUACWEB_SECRET` can sign in.
+`/admin` shows every open session as a live, read-only thumbnail. Click one to watch it full-window, see who is in a [shared session](#sharing-a-connection), or [take control](#taking-control) of it. Its **Recordings** tab plays, downloads, converts and deletes [session recordings](#session-recording). A token's [`meta`](#token-format) shows on its session and recording as `[key value]` labels, so you can tell who is on which screen. Anyone who knows `GUACWEB_SECRET` can sign in.
 
 ### Signing in
 
@@ -331,9 +395,15 @@ def admin_login_url(base: str, secret: bytes, ttl_seconds: int = 10) -> str:
 
 ### How watching works
 
-- Each tunnel that reaches guacd's `ready` is registered in memory under a random ID, and unregistered when the tunnel closes.
+- Each tunnel that reaches guacd's `ready` is registered in memory under a random ID, and unregistered when the tunnel closes. A shared session is registered once, however many people are in it.
 - Watching a session joins the existing guacd connection (`select` with its connection ID) with `read-only=true`. guacd ignores a read-only user's keyboard, mouse, clipboard and resize, and `guacweb` drops them before they reach guacd as well. guacd connection IDs never leave the server.
-- When the user's tunnel closes, `guacweb` closes its viewers too, so a watching admin never keeps a remote session alive.
+- When the user's tunnel closes, `guacweb` closes its viewers too, so a watching admin never keeps a remote session alive. A shared session's viewers close when the session does.
+
+### Taking control
+
+In a session's full-window view, **Take control** joins the admin to the session's guacd connection read-write, in any share mode, `separate` included. The admin's keys, pointer and clipboard then go to the session; Esc goes to it too. **Release control**, or closing the view, goes back to watching, and so does hiding the console's tab.
+
+Nobody in the session is told. The admin is in nobody's list and `/api/check` does not count them, and guacweb keeps the admin's pointer from the others, though guacd shows every user where the others point. What the admin does still shows on everyone's screen: what they type, the windows and menus they open, what lights up under their pointer. In a terminal the admin gets keys and the scroll wheel only, since a click there selects text on everyone's screen and puts it on their clipboards. An admin never changes the screen size or a terminal's colors. guacweb logs each time an admin takes control.
 
 Endpoints, for scripting:
 
@@ -341,12 +411,12 @@ Endpoints, for scripting:
 | --- | --- | --- |
 | `POST /admin/login` | body `{"login": "<proof>"}` | Sets the session cookie and returns `{"exp": <unix>}`. Failures return `{"error", "now"}`, where `error` is `malformed`, `bad signature`, `expired` or `already used`. |
 | `POST /admin/logout` | | Clears the cookie. |
-| `GET /admin/sessions` | cookie | `{"sessions", "exp", "csrf", "recording"}`. Each session has `id`, `protocol`, `title`, `hostname`, `port`, `username`, `client`, `started`, `viewers`, `recording` (its recording's path) while it is recorded, and `meta` if its token has one. Never passwords. `recording` is the [recording settings](#endpoints). |
-| `GET /admin/websocket-tunnel?id=…&csrf=…` | cookie and `csrf` | Read-only Guacamole WebSocket tunnel to one session. `csrf` comes from `/admin/sessions`: other origins on the same site (another port or subdomain) get the cookie sent along but cannot read it. |
+| `GET /admin/sessions` | cookie | `{"sessions", "exp", "csrf", "recording"}`. Each session has `id`, `protocol`, `title`, `hostname`, `port`, `username`, `client`, `started`, `viewers`, `share`, `recording` (its recording's path) while it is recorded, and `meta` if its token has one. A shared session's `client` and `meta` are those of the page that opened it; it also has `participants`, in the order they joined, each with `id`, `role` (`operator` or `viewer`), `read_only`, `client`, `joined` and `meta`, and `waiting`, the ID whose control is kept for them while they come back. Never passwords. `recording` is the [recording settings](#endpoints). |
+| `GET /admin/websocket-tunnel?id=…&csrf=…` | cookie and `csrf` | Read-only Guacamole WebSocket tunnel to one session, or with `control=1`, [control](#taking-control) of it. `csrf` comes from `/admin/sessions`: other origins on the same site (another port or subdomain) get the cookie sent along but cannot read it. |
 
 Note: for RDP and VNC, guacd paces each connection to its slowest user, and a viewer counts as a user. An admin on a slow link, or a browser overloaded by many live thumbnails, slows down the screens it is watching. The console stops watching while its tab is hidden for the same reason.
 
-The user being watched gets no notice from `guacweb`.
+Nobody in a session gets notice from `guacweb` that an admin watches it or takes control.
 
 ## Session recording
 

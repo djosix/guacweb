@@ -327,7 +327,27 @@
   .heading { display: grid; flex: 1 1 320px; gap: 2px; min-width: 0; margin-right: 10px; }
   .heading .age { margin-left: 4px; padding-left: 0; }
   #focus-stage { position: relative; flex: 1; overflow: hidden; }
+  #focus-stage:focus { outline: none; }
   #pov-stage { position: relative; flex: 1; min-height: 0; }
+
+  /* In control of a session, the stage takes the keys and the pointer, and
+     the accent around it says so. */
+  #focus-stage.control { box-shadow: inset 0 0 0 2px var(--accent); }
+  #focus-control.on { border-color: rgba(126, 166, 255, .55); background: var(--accent-bg); color: var(--text); }
+
+  /* Who is in a shared session: one row each, their labels under it. */
+  .people-pop { right: 0; left: auto; width: min(480px, calc(100vw - 24px)); }
+  .ppl { padding: 12px 14px 10px; overflow: auto; }
+  .ppl-mode { margin: 0 0 8px; color: var(--text-2); font-size: 12.5px; }
+  .ppl-row { display: grid; grid-template-columns: 48px 104px minmax(0, 1fr) auto; align-items: center;
+             gap: 4px 10px; padding: 7px 0; border-top: 1px solid var(--line-2); font-size: 12.5px; }
+  .ppl-id { font-weight: 650; letter-spacing: .08em; }
+  .ppl-role { color: var(--text-2); }
+  .ppl-role.on { color: #8fe0a8; }
+  .ppl-from { overflow: hidden; color: var(--text-2); text-overflow: ellipsis; white-space: nowrap; }
+  .ppl-when { color: var(--text-3); font-variant-numeric: tabular-nums; }
+  .ppl-row .tags { grid-column: 2 / -1; }
+  .ppl-wait { margin: 8px 0 0; color: var(--warn); font-size: 12.5px; }
 
   body.over::after { content: "Drop a .guac or .guac.gz recording to play it"; position: fixed; inset: 0;
                      z-index: 200; display: flex; align-items: center; justify-content: center;
@@ -482,9 +502,17 @@
       <div class="name"><span class="proto" id="focus-proto"></span><strong id="focus-name"></strong><span class="tags" id="focus-tags"></span><span class="status rec" id="focus-rec" hidden>REC</span></div>
       <div class="sub" id="focus-meta"></div>
     </div>
+    <div class="fwrap">
+      <button class="btn" id="focus-people" type="button" aria-expanded="false" aria-controls="people-pop" hidden></button>
+      <div class="pop people-pop" id="people-pop" role="dialog" aria-label="People in this session" hidden>
+        <div class="ppl" id="people-list"></div>
+      </div>
+    </div>
+    <button class="btn outline" id="focus-control" type="button"
+            data-tip="Type and point in this session. Nobody in it is told, but what you do shows on their screens. In a terminal: keys and the scroll wheel.">Take control</button>
     <button class="btn" id="focus-close" type="button">Close <kbd>Esc</kbd></button>
   </div>
-  <div id="focus-stage"></div>
+  <div id="focus-stage" tabindex="-1"></div>
 </div>
 
 <div class="overlay" id="pov" hidden>
@@ -799,7 +827,7 @@
 
   function createTile(s) {
     const t = { id: s.id, info: s, client: null, display: null,
-                dead: false, retryAt: 0, paused: false };
+                dead: false, retryAt: 0, paused: false, control: false };
     t.el = el('div', 'tile');
     t.screen = el('div', 'screen');
     t.center = el('div', 'center');
@@ -844,10 +872,13 @@
     t.status.classList.toggle('error', !!isError);
   }
 
+  // A viewer that drops comes back read-only, in control or not before.
   function markDead(t, text, isError) {
     t.dead = true;
     t.retryAt = Date.now() + RETRY_MS;
+    t.control = false;
     setTileStatus(t, text, isError);
+    if (focused === t) paintControl();
   }
 
   function connectTile(t) {
@@ -858,7 +889,7 @@
       pauseTile(t);
       return;
     }
-    setTileStatus(t, 'Connecting…');
+    setTileStatus(t, t.control ? 'Taking control…' : 'Connecting…');
 
     const tunnel = new Guacamole.WebSocketTunnel(wsBase + '/admin/websocket-tunnel');
     const client = new Guacamole.Client(tunnel);
@@ -894,10 +925,15 @@
     q.set('width', '1280');
     q.set('height', '800');
     q.set('dpi', '96');
+    if (t.control) {
+      q.set('control', '1');
+      pointTo(t, client, display);
+    }
     q.append('image', 'image/png');
     q.append('image', 'image/jpeg');
     q.append('image', 'image/webp');
     client.connect(q.toString());
+    if (focused === t) paintControl();
   }
 
   function disconnectTile(t) {
@@ -909,6 +945,98 @@
     if (elem.parentNode) elem.parentNode.removeChild(elem);
     t.display = null;
   }
+
+  // ------------------------------------------------------------- control
+
+  // In control of a session, the admin's keys and pointer go to it through
+  // guacweb, which passes on keys, the pointer and the clipboard, never a
+  // screen size or a terminal's look, and tells nobody in the session. What
+  // the admin does still shows on everyone's screen. guacd shows every user
+  // where the others point; guacweb keeps the admin's pointer from them.
+  //
+  // A terminal gets the keys and the scroll wheel alone: a click there
+  // selects text on everyone's screen and puts it on their clipboards.
+  const TERMINALS = ['ssh', 'telnet', 'kubernetes'];
+  const isTerminal = (t) => TERMINALS.includes(String(t.info.protocol).toLowerCase());
+
+  function pointTo(t, client, display) {
+    const mouse = new Guacamole.Mouse(display.getElement());
+    const terminal = isTerminal(t);
+    let localCursor = false, wheel = false;
+    if (!terminal) {
+      display.oncursor = (canvas, x, y) => {
+        localCursor = mouse.setCursor(canvas, x, y);
+        display.showCursor(!localCursor);
+      };
+    }
+    const send = (state) => {
+      if (t.client !== client) return;
+      $('focus-stage').focus({ preventScroll: true });
+      if (terminal) {
+        const turning = state.up || state.down;
+        if (!turning && !wheel) return;
+        wheel = turning;
+        state = new Guacamole.Mouse.State(state.x, state.y, false, false, false, state.up, state.down);
+      } else {
+        display.showCursor(!localCursor);
+      }
+      client.sendMouseState(state, true);
+    };
+    mouse.onmousedown = mouse.onmouseup = mouse.onmousemove = send;
+    display.getElement().addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  // Keys go to the session in focus while the admin is in control of it, Esc
+  // included. On a Mac, ⌘ stays the browser's in a terminal, as on the
+  // session page.
+  const keyboard = new Guacamole.Keyboard(document);
+  const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || '');
+  const CMD = [0xFFE7, 0xFFE8]; // Meta_L, Meta_R
+  const sentDown = new Set();
+  let keysTo = null;           // the client keys go to
+  function controlKeys() {
+    const t = focused && focused.control && focused.client ? focused : null;
+    const client = t ? t.client : null;
+    if (client === keysTo) return;
+    keyboard.reset();          // lets go of what the last client was sent
+    sentDown.clear();
+    keysTo = client;
+    if (!client) {
+      keyboard.onkeydown = keyboard.onkeyup = null;
+      return;
+    }
+    const terminal = isTerminal(t);
+    keyboard.onkeydown = (k) => {
+      if (mac && terminal && (CMD.includes(k) || keyboard.modifiers.meta)) return true;
+      sentDown.add(k);
+      client.sendKeyEvent(1, k);
+      return false;
+    };
+    keyboard.onkeyup = (k) => {
+      if (sentDown.delete(k)) client.sendKeyEvent(0, k);
+      return false;
+    };
+  }
+
+  function paintControl() {
+    const t = focused;
+    const on = !!(t && t.control);
+    const btn = $('focus-control');
+    btn.textContent = on ? 'Release control' : 'Take control';
+    btn.classList.toggle('on', on);
+    btn.disabled = !on && !!t && !t.client;
+    $('focus-close').querySelector('kbd').hidden = on;
+    $('focus-stage').classList.toggle('control', on);
+    controlKeys();
+  }
+
+  $('focus-control').addEventListener('click', () => {
+    const t = focused;
+    if (!t) return;
+    t.control = !t.control;
+    connectTile(t);
+    if (t.control) $('focus-stage').focus({ preventScroll: true });
+  });
 
   // guacd paces a connection to its slowest user, viewers included. A hidden
   // tab stops rendering and stops answering sync, which would slow down the
@@ -922,7 +1050,9 @@
   function pauseTile(t) {
     disconnectTile(t);
     t.paused = true;
+    t.control = false;
     setTileStatus(t, document.hidden ? 'Paused while this tab is hidden' : 'Paused');
+    if (focused === t) paintControl();
   }
 
   function syncViewers() {
@@ -968,12 +1098,23 @@
     return { name: s.title || target || s.protocol, target };
   }
 
-  // What sits under a live session's name: where it goes and where from.
+  // How a shared session is shared (see the people in it, in focus).
+  const SHARE_NAMES = {
+    'single-operator': 'single operator',
+    'multi-operator': 'multi operator',
+    'exclusive': 'exclusive',
+  };
+  const isShared = (s) => Object.hasOwn(SHARE_NAMES, s.share);
+  const peopleText = (n) => (n === 1 ? '1 person' : n + ' people');
+
+  // What sits under a live session's name: where it goes and where from,
+  // and for a shared one, who is in it.
   function sessionFacts(s) {
     const d = describe(s);
     const parts = [];
     if (s.title && d.target) parts.push(d.target);
     if (s.client) parts.push('from ' + s.client);
+    if (isShared(s)) parts.push(peopleText((s.participants || []).length) + ', ' + SHARE_NAMES[s.share]);
     if (s.viewers > 1) parts.push(s.viewers + ' viewers');
     return parts;
   }
@@ -1004,7 +1145,61 @@
     setTip($('focus-meta'), 'Started ' + fmtDateTime(new Date(s.started), true));
     $('focus-rec').hidden = !s.recording;
     setTip($('focus-rec'), s.recording ? 'Recording to ' + s.recording : '');
+    paintPeople();
   }
+
+  const fmtClock = (d) => pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  const SHARE_WORDS = {
+    'single-operator': 'One person has control; the others watch, until it is given to them.',
+    'multi-operator': 'Everyone has control; the screen size follows whoever has been in it longest.',
+    'exclusive': 'One person at a time; others are turned away.',
+  };
+
+  function paintPeople() {
+    const s = focused.info;
+    const btn = $('focus-people');
+    btn.hidden = !isShared(s);
+    if (btn.hidden) {
+      openPeople(false);
+      return;
+    }
+    const list = Array.isArray(s.participants) ? s.participants : [];
+    btn.textContent = peopleText(list.length);
+    const box = $('people-list');
+    const sig = JSON.stringify([s.share, list, s.waiting || '']);
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    const kids = [el('p', 'ppl-mode', SHARE_WORDS[s.share])];
+    for (const p of list) {
+      const row = el('div', 'ppl-row');
+      const words = p.read_only ? 'Can only watch' : p.role === 'operator' ? 'Has control' : 'Watching';
+      const joined = new Date(p.joined);
+      const when = el('span', 'ppl-when', isNaN(joined) ? '' : 'joined ' + fmtClock(joined));
+      if (!isNaN(joined)) setTip(when, 'Joined ' + fmtDateTime(joined, true));
+      const tags = el('span', 'tags');
+      paintTags(tags, p.meta);
+      row.append(el('span', 'ppl-id', p.id),
+                 el('span', 'ppl-role' + (p.role === 'operator' && !p.read_only ? ' on' : ''), words),
+                 el('span', 'ppl-from', p.client ? 'from ' + p.client : ''), when, tags);
+      kids.push(row);
+    }
+    if (s.waiting) {
+      kids.push(el('p', 'ppl-wait', 'Control is kept for ' + s.waiting +
+        ', who left, for a few seconds in case they come back.'));
+    }
+    box.replaceChildren(...kids);
+  }
+
+  let peopleOpen = false;
+  function openPeople(open) {
+    peopleOpen = open;
+    $('people-pop').hidden = !open;
+    $('focus-people').setAttribute('aria-expanded', String(open));
+  }
+  $('focus-people').addEventListener('click', () => openPeople(!peopleOpen));
+  document.addEventListener('pointerdown', (e) => {
+    if (peopleOpen && !e.target.closest('#people-pop, #focus-people')) openPeople(false);
+  });
 
   function openFocus(t) {
     if (focused) closeFocus();
@@ -1012,15 +1207,23 @@
     $('focus-stage').appendChild(t.center);
     $('focus').hidden = false;
     paintFocus();
+    paintControl();
     fit(t);
   }
 
+  // Leaving a session lets go of control of it: back to watching.
   function closeFocus() {
     if (!focused) return;
     const t = focused;
     focused = null;
+    openPeople(false);
     t.screen.insertBefore(t.center, t.status);
     $('focus').hidden = true;
+    if (t.control) {
+      t.control = false;
+      connectTile(t);
+    }
+    paintControl();
     fit(t);
   }
 
@@ -2080,6 +2283,8 @@
     }
     if (e.key !== 'Escape') return;
     if (popOpen) { e.preventDefault(); closeFilters(true); return; }
+    if (focused && focused.control) return; // the session's Esc
+    if (peopleOpen) { e.preventDefault(); openPeople(false); return; }
     if (focused) closeFocus();
     else if (view === 'recordings' && selected.size &&
              !e.target.matches('input:not([type="checkbox"]), select, textarea')) selectAll(false);

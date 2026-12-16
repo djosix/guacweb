@@ -31,26 +31,54 @@
               cursor: pointer; margin-left: 8px; }
   [hidden] { display: none !important; }
 
-  /* Text size and colors of a terminal: a tab hanging from the top edge, left
-     of guacd's scrollbar, that opens a panel. Shown only once guacd lets
-     this page change them. */
-  .term-tab { position: fixed; top: 0; right: 28px; z-index: 20;
-              min-width: 34px; height: 20px; padding: 0 9px; border: 0;
+  /* Tabs hanging from the top edge, left of guacd's scrollbar, each opening
+     a panel: who shares the session, and a terminal's text size and colors.
+     Each shows only when it has something to say. */
+  .hang { position: fixed; top: 0; right: 28px; z-index: 20;
+          display: flex; gap: 6px; }
+  .hang-tab { min-width: 34px; height: 20px; padding: 0 9px; border: 0;
               border-radius: 0 0 7px 7px; background: rgba(30, 33, 38, .82);
               color: #d9dde2; font: 600 11px/20px system-ui, sans-serif;
-              font-variant-numeric: tabular-nums;
+              font-variant-numeric: tabular-nums; white-space: nowrap;
               box-shadow: 0 2px 10px rgba(0, 0, 0, .35);
               opacity: .45; cursor: pointer; transition: opacity .12s; }
-  .term-tab:hover, .term-tab.lit, .term-tab[aria-expanded="true"] { opacity: 1; }
-  .term-scrim { position: fixed; inset: 0; z-index: 19; }
-  .term-panel { position: fixed; top: 26px; right: 12px; z-index: 21;
-                box-sizing: border-box; width: 268px;
-                max-height: calc(100% - 38px); overflow: auto;
-                padding: 12px 12px 8px; border-radius: 10px;
-                background: rgba(24, 27, 31, .97); color: #e3e6ea;
-                border: 1px solid rgba(255, 255, 255, .1);
-                box-shadow: 0 14px 36px rgba(0, 0, 0, .5);
-                font: 13px/1.35 system-ui, sans-serif; text-align: left; }
+  /* The dot says what this page may do: green with control, amber while
+     control waits for someone who left, gray watching. Watching, the tab
+     stays easier to see: it is why typing does nothing. */
+  .share-tab { --role: #8d959e; display: inline-flex; align-items: center; gap: 6px; }
+  .share-tab::before { content: ""; width: 6px; height: 6px; border-radius: 50%;
+                       background: var(--role); }
+  .share-tab[data-role="control"] { --role: #5ccf7d; }
+  .share-tab[data-role="waiting"] { --role: #e3b341; }
+  .share-tab[data-role="watch"], .share-tab[data-role="waiting"] { opacity: .72; }
+  .share-tab .dim { font-weight: 500; color: #a9b0b8; }
+  .hang-tab:hover, .hang-tab.lit, .hang-tab[aria-expanded="true"] { opacity: 1; }
+  /* A desktop has its windows' buttons in the top right corner, so there
+     the tab hangs in the middle. Where a pointer can hover, it is tucked up
+     but for an edge in its dot's color, until the pointer comes to it or it
+     has news; a finger could not find it. */
+  body.desktop .hang { right: auto; left: 50%; transform: translateX(-50%); }
+  body.desktop .panel { right: auto; left: 50%; transform: translateX(-50%); }
+  @media (hover: hover) {
+    body.desktop .hang-tab { opacity: .9; transform: translateY(-16px);
+                             box-shadow: inset 0 -3px 0 var(--role, transparent), 0 2px 10px rgba(0, 0, 0, .35);
+                             transition: opacity .12s, transform .15s ease-out; }
+    body.desktop .hang-tab:hover, body.desktop .hang-tab.lit,
+    body.desktop .hang-tab[aria-expanded="true"], body.desktop .hang-tab:focus-visible {
+      opacity: 1; transform: none; }
+  }
+  @media (hover: hover) and (prefers-reduced-motion: reduce) {
+    body.desktop .hang-tab { transition: none; }
+  }
+  .scrim { position: fixed; inset: 0; z-index: 19; }
+  .panel { position: fixed; top: 26px; right: 12px; z-index: 21;
+           box-sizing: border-box; width: 268px;
+           max-height: calc(100% - 38px); overflow: auto;
+           padding: 12px 12px 8px; border-radius: 10px;
+           background: rgba(24, 27, 31, .97); color: #e3e6ea;
+           border: 1px solid rgba(255, 255, 255, .1);
+           box-shadow: 0 14px 36px rgba(0, 0, 0, .5);
+           font: 13px/1.35 system-ui, sans-serif; text-align: left; }
   .tp-row { display: flex; align-items: center; justify-content: space-between; }
   .tp-label { color: #9ca3ab; font-size: 12px; }
   .tp-step { display: inline-flex; align-items: center; border-radius: 7px;
@@ -83,7 +111,26 @@
                     color: #c3c8ce; font: 12.5px system-ui, sans-serif; cursor: pointer; }
   .tp-foot button:hover:not(:disabled) { background: rgba(255, 255, 255, .08); color: #fff; }
   .tp-foot button:disabled { opacity: .35; cursor: default; }
-  .term-tab:focus-visible, .term-panel button:focus-visible {
+
+  /* Who shares the session. IDs are four letters people read out to each
+     other, so they get room between their letters. */
+  .sp-title { margin: 0; font-weight: 600; }
+  .sp-words { margin: 4px 0 0; color: #aab1b8; font-size: 12.5px; }
+  .sp-words b { color: #e3e6ea; letter-spacing: .08em; }
+  .sp-list { list-style: none; margin: 10px -4px 4px; padding: 0; }
+  .sp-list li { display: flex; align-items: center; gap: 8px; min-height: 34px;
+                padding: 0 4px; border-top: 1px solid rgba(255, 255, 255, .07); }
+  .sp-id { font-weight: 600; letter-spacing: .08em; }
+  .sp-you { padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, .1);
+            color: #c3c8ce; font-size: 11px; font-weight: 600; }
+  .sp-role { flex: 1; text-align: right; color: #9ca3ab; font-size: 12px; }
+  .sp-role.on { color: #7fdc99; }
+  .sp-give { margin-left: auto; padding: 5px 9px; border: 0; border-radius: 6px;
+             background: rgba(255, 255, 255, .1); color: #eef0f2;
+             font: 600 12px system-ui, sans-serif; cursor: pointer; }
+  .sp-give:hover:not(:disabled) { background: rgba(255, 255, 255, .18); }
+  .sp-give:disabled { opacity: .4; cursor: default; }
+  .hang-tab:focus-visible, .panel button:focus-visible {
     opacity: 1; outline: 2px solid #8ab4f8; outline-offset: 2px; }
 </style>
 <script src="vendor/guacamole-common-js/guacamole-common.min.js"></script>
@@ -97,11 +144,20 @@
   </div>
 </div>
 <div id="status">connecting…</div>
-<button class="term-tab" id="term-tab" type="button" hidden aria-expanded="false"
-        aria-controls="term-panel" aria-label="Text size and colors"
-        title="Text size and colors">Aa</button>
-<div class="term-scrim" id="term-scrim" hidden></div>
-<div class="term-panel" id="term-panel" role="dialog" aria-label="Text size and colors" hidden>
+<div class="hang">
+  <button class="hang-tab share-tab" id="share-tab" type="button" hidden aria-expanded="false"
+          aria-controls="share-panel" title="Who is here"></button>
+  <button class="hang-tab" id="term-tab" type="button" hidden aria-expanded="false"
+          aria-controls="term-panel" aria-label="Text size and colors"
+          title="Text size and colors">Aa</button>
+</div>
+<div class="scrim" id="scrim" hidden></div>
+<div class="panel" id="share-panel" role="dialog" aria-labelledby="sp-title" hidden>
+  <p class="sp-title" id="sp-title"></p>
+  <p class="sp-words" id="sp-words"></p>
+  <ul class="sp-list" id="sp-list"></ul>
+</div>
+<div class="panel" id="term-panel" role="dialog" aria-label="Text size and colors" hidden>
   <div>
     <div class="tp-row">
       <span class="tp-label" id="tp-size-label">Size</span>
@@ -171,6 +227,39 @@
   }
   const tokenPayload = decodeTokenPayload(token);
 
+  // Sharing. In every mode but separate, the pages on one target share one
+  // session, and guacweb tells each page, on its own "guacweb-share"
+  // instruction, who is there and what the page may do; it passes on
+  // nothing more. In single-operator one page has control and can give it
+  // to another by the ID everyone sees; in multi-operator every page types
+  // and points, and one sets the screen size; exclusive has one page.
+  // Until guacweb says, a page of a shared session sends nothing.
+  const SHARE_OP = 'guacweb-share';
+  const shareMode = tokenPayload && typeof tokenPayload.share === 'string' ? tokenPayload.share : '';
+  const shared = ['single-operator', 'multi-operator', 'exclusive'].includes(shareMode);
+  const together = shared && shareMode !== 'exclusive';
+  let canInput = !shared;  // keyboard, pointer, clipboard
+  let canLayout = !shared; // screen size, a terminal's colors
+  let shareState = null;   // what guacweb last said
+
+  // A page keeps its place in a shared session through a reload by an ID
+  // kept for this browser tab, and never shown to anyone. A tab opened
+  // with the same ID (a duplicated tab) takes the place over; this page
+  // then takes a new ID, and comes back as someone new.
+  const TAB_KEY = 'guacweb.tab';
+  function newTabID() {
+    const b = new Uint8Array(16);
+    crypto.getRandomValues(b);
+    const id = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+    try { sessionStorage.setItem(TAB_KEY, id); } catch (e) { /* storage blocked */ }
+    return id;
+  }
+  function tabID() {
+    let id = '';
+    try { id = sessionStorage.getItem(TAB_KEY) || ''; } catch (e) {}
+    return /^[A-Za-z0-9_-]{16,64}$/.test(id) ? id : newTabID();
+  }
+
   // Map Guacamole.Status codes to short names so error popups read like
   // "upstream not found: Cannot reach guacd at host:port" rather than just a
   // bare hex code.
@@ -186,6 +275,7 @@
     0x0308: 'client timeout', 0x030d: 'overrun',
     0x030f: 'bad type', 0x031d: 'too many connections',
   };
+  const SESSION_CONFLICT = 0x0209; // opened again in another tab
   function describeStatus(s) {
     const code = (s && s.code !== undefined) ? s.code : -1;
     const msg  = (s && s.message) ? s.message : '';
@@ -196,6 +286,7 @@
   let hadError = false;
   function showError(prefix, status) {
     hadError = true;
+    if (shared && status && status.code === SESSION_CONFLICT) newTabID();
     endSession();
     statusEl.classList.add('error');
     statusEl.classList.remove('hidden');
@@ -228,6 +319,7 @@
 
   const protocol = tokenPayload ? String(tokenPayload.protocol).toLowerCase() : '';
   const terminal = ['ssh', 'telnet', 'kubernetes'].includes(protocol);
+  if (!terminal) document.body.classList.add('desktop');
   const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || '');
 
   // Keyboard
@@ -250,9 +342,14 @@
     if (sentDown.delete(k)) guac.sendKeyEvent(0, k);
     return false;
   };
-  // While a panel of this page is open, keys stay in the page: the keyboard
-  // lets go of every key it holds and ignores events until keys go back.
-  function keysToRemote(on) {
+  // Keys go to the remote while this page has control and no panel of the
+  // page is open. Otherwise the keyboard lets go of every key it holds and
+  // ignores events, which the browser then acts on as on any page.
+  let keysOn = null;
+  function updateKeys() {
+    const on = canInput && !panelOpen;
+    if (on === keysOn) return;
+    keysOn = on;
     if (on) {
       keyboard.onkeydown = keyDown;
       keyboard.onkeyup = keyUp;
@@ -261,7 +358,6 @@
       keyboard.onkeydown = keyboard.onkeyup = null;
     }
   }
-  keysToRemote(true);
 
   // Mouse
   const mouse = new Guacamole.Mouse(display.getElement());
@@ -272,16 +368,31 @@
   // 96 DPI whatever DPI it was given: on a 2× screen, where a terminal gets
   // device pixels, the I-bar showed at half size. The drawn copy is kept
   // only for a browser that cannot use an image as its cursor.
-  let localCursor = false;
+  //
+  // A page that is watching keeps the browser's arrow, and the drawn
+  // pointer shows where whoever has control points: guacd tells every
+  // other user where a user moves it.
+  let localCursor = false, cursorImage = null;
   display.oncursor = (canvas, x, y) => {
-    localCursor = mouse.setCursor(canvas, x, y);
-    display.showCursor(!localCursor);
+    cursorImage = { canvas, x, y };
+    applyCursor();
   };
+  function applyCursor() {
+    if (canInput) {
+      localCursor = !!cursorImage && mouse.setCursor(cursorImage.canvas, cursorImage.x, cursorImage.y);
+      display.showCursor(!localCursor);
+    } else {
+      localCursor = false;
+      display.getElement().style.cursor = 'default';
+      display.showCursor(true);
+    }
+  }
   // The text a terminal last copied, for the browser's copy (⌘C on a Mac).
   // A left click starts a new selection, so the old one is gone.
   let remoteCopy = '', leftDown = false;
   const sendMouse = (state) => {
     displayEl.focus();
+    if (!canInput) return;
     display.showCursor(!localCursor);
     if (state.left && !leftDown) remoteCopy = '';
     leftDown = state.left;
@@ -326,10 +437,10 @@
     writer.sendEnd();
   }
   async function pushClipboard() {
-    if (!navigator.clipboard || !navigator.clipboard.readText) return;
+    if (!canInput || !navigator.clipboard || !navigator.clipboard.readText) return;
     try {
       const text = await navigator.clipboard.readText();
-      if (text) sendClipboard(text);
+      if (text && canInput) sendClipboard(text);
     } catch (e) { /* permission denied or unfocused */ }
   }
   window.addEventListener('focus', pushClipboard);
@@ -359,8 +470,11 @@
   // the terminal printed.
   //
   // A read-only session, which can change neither, starts as the token says.
+  // So does a session several people share: its size and colors are
+  // everyone's. Whoever sets the screen size can change them, for everyone,
+  // and the change is not kept for later sessions.
   const tokenParams = (tokenPayload && tokenPayload.parameters) || {};
-  const savedPrefs = terminal && tokenParams['read-only'] !== 'true';
+  const savedPrefs = terminal && tokenParams['read-only'] !== 'true' && !together;
   const SCHEME = 'color-scheme';
   const ZOOMS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
   const PREFS = 'guacweb.terminal';
@@ -372,6 +486,7 @@
     } catch (e) { return {}; }
   }
   function savePref(key, value) {
+    if (!savedPrefs) return;
     const p = prefs();
     if (value === undefined) delete p[key]; else p[key] = value;
     try {
@@ -429,9 +544,10 @@
   function endSession() {
     ended = true;
     renderTerm();
+    renderShare();
   }
   const shownScheme = () => (scheme.want !== null ? scheme.want : scheme.now);
-  const adjustable = () => terminal && scheme.usable && !ended;
+  const adjustable = () => terminal && scheme.usable && canLayout && !ended;
 
   guac.onargv = (stream, mimetype, name) => {
     if (mimetype !== 'text/plain' || name !== SCHEME) return;
@@ -442,18 +558,21 @@
       const first = scheme.now === null;
       scheme.now = text;
       if (scheme.want === text) scheme.want = null;
-      if (first) openSchemeStream();
+      if (first && canLayout) openSchemeStream();
       renderTerm();
     };
   };
 
   // Opens a stream guacd can take one new scheme on. The first one guacd
-  // accepts makes the colors adjustable.
+  // accepts makes the colors adjustable. A page that lost the screen to
+  // someone else drops its stream, which guacweb no longer lets through.
   function openSchemeStream() {
     const s = guac.createArgumentValueStream('text/plain', SCHEME);
+    scheme.opening = s;
     s.onack = (status) => {
       s.onack = null;
-      if (status.isError()) return;
+      if (scheme.opening === s) scheme.opening = null;
+      if (status.isError() || !canLayout) return;
       scheme.stream = s;
       if (!scheme.usable) {
         scheme.usable = true;
@@ -461,6 +580,11 @@
       }
       flushScheme();
     };
+  }
+  function dropScheme() {
+    scheme.stream = scheme.opening = null;
+    scheme.queued = scheme.want = null;
+    scheme.usable = false;
   }
   function flushScheme() {
     const s = scheme.stream;
@@ -474,7 +598,7 @@
   }
   // A scheme asked for before guacd is ready for it replaces the one waiting.
   function setScheme(value) {
-    if (!scheme.usable || ended || sameScheme(value, shownScheme())) return;
+    if (!adjustable() || sameScheme(value, shownScheme())) return;
     scheme.want = scheme.queued = value;
     flushScheme();
     renderTerm();
@@ -504,9 +628,9 @@
     savePref('theme');
   }
 
-  const tab = document.getElementById('term-tab');
-  const scrim = document.getElementById('term-scrim');
-  const panel = document.getElementById('term-panel');
+  const termTab = document.getElementById('term-tab');
+  const scrim = document.getElementById('scrim');
+  const termPanel = document.getElementById('term-panel');
   const sizeOut = document.getElementById('tp-size');
   const smaller = document.getElementById('tp-smaller');
   const larger = document.getElementById('tp-larger');
@@ -555,9 +679,9 @@
   function renderTerm() {
     if (scheme.now !== null) document.body.style.background = schemeBackground(shownScheme());
     const on = adjustable();
-    tab.hidden = !on;
+    termTab.hidden = !on;
     if (!on) {
-      openPanel(false);
+      if (panelOpen === termPanel) openPanel(null);
       return;
     }
     sizeOut.textContent = zoomText();
@@ -569,26 +693,33 @@
     resetBtn.disabled = zoom === 1 && sameScheme(shownScheme(), tokenScheme);
   }
 
-  let panelOpen = false;
-  function openPanel(open) {
-    if (open === panelOpen) return;
-    panelOpen = open;
-    if (open) keysToRemote(false);
-    panel.hidden = scrim.hidden = !open;
-    tab.setAttribute('aria-expanded', String(open));
-    if (open) {
+  // One panel at most is open; null closes it.
+  let panelOpen = null;
+  const tabOf = (panel) => (panel === termPanel ? termTab : shareTab);
+  function openPanel(panel) {
+    if (panel === panelOpen) return;
+    if (panelOpen) {
+      panelOpen.hidden = true;
+      tabOf(panelOpen).setAttribute('aria-expanded', 'false');
+    }
+    panelOpen = panel;
+    scrim.hidden = !panel;
+    updateKeys();
+    if (panel) {
+      panel.hidden = false;
+      tabOf(panel).setAttribute('aria-expanded', 'true');
       const first = Array.from(panel.querySelectorAll('button, input:checked'))
         .find((el) => !el.disabled && el.getClientRects().length);
       if (first) first.focus();
     } else {
-      keysToRemote(true);
       displayEl.focus();
     }
   }
-  tab.addEventListener('click', () => openPanel(!panelOpen));
-  scrim.addEventListener('pointerdown', (e) => { e.preventDefault(); openPanel(false); });
+  const togglePanel = (panel) => openPanel(panelOpen === panel ? null : panel);
+  termTab.addEventListener('click', () => togglePanel(termPanel));
+  scrim.addEventListener('pointerdown', (e) => { e.preventDefault(); openPanel(null); });
   document.addEventListener('keydown', (e) => {
-    if (panelOpen && e.key === 'Escape') { e.preventDefault(); openPanel(false); }
+    if (panelOpen && e.key === 'Escape') { e.preventDefault(); openPanel(null); }
   });
   smaller.addEventListener('click', () => stepZoom(-1));
   larger.addEventListener('click', () => stepZoom(1));
@@ -610,7 +741,7 @@
   // key, Ctrl+Shift+V (Ctrl with a capital V). Ctrl+V and the like still go
   // to the remote.
   document.addEventListener('paste', (e) => {
-    if (!terminal || ended || panelOpen) return;
+    if (!terminal || ended || panelOpen || !canInput) return;
     const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
     if (!text) return;
     e.preventDefault();
@@ -641,12 +772,12 @@
     heldKey = e.code;
     stepZoom(step);
     if (panelOpen) return;
-    tab.textContent = zoomText();
-    tab.classList.add('lit');
+    termTab.textContent = zoomText();
+    termTab.classList.add('lit');
     clearTimeout(flashTimer);
     flashTimer = setTimeout(() => {
-      tab.textContent = 'Aa';
-      tab.classList.remove('lit');
+      termTab.textContent = 'Aa';
+      termTab.classList.remove('lit');
     }, 1200);
   }, true);
   window.addEventListener('keyup', (e) => {
@@ -656,6 +787,205 @@
     e.stopPropagation();
   }, true);
 
+  // Who shares the session: the tab says what this page may do, and the
+  // panel who else is there. Alone, or with exclusive use, there is
+  // nothing to say, and no tab, except for a moment when someone leaves.
+  const shareTab = document.getElementById('share-tab');
+  const sharePanel = document.getElementById('share-panel');
+  const spTitle = document.getElementById('sp-title');
+  const spWords = document.getElementById('sp-words');
+  const spList = document.getElementById('sp-list');
+  let news = '', newsTimer, giving = false, givingTimer;
+
+  // What changed for this page, said for a moment on the tab.
+  function shareNews(before, st) {
+    if (!before) return st.control ? '' : 'Watching as ' + st.you;
+    if (st.mode === 'single-operator') {
+      if (st.control && !before.control) return 'You have control';
+      if (st.operator && st.operator !== before.operator && st.operator !== st.you) {
+        return st.operator + ' has control';
+      }
+    }
+    const had = new Set(before.people.map((p) => p.id));
+    const has = new Set(st.people.map((p) => p.id));
+    const came = st.people.filter((p) => !had.has(p.id)).map((p) => p.id);
+    const went = before.people.filter((p) => !has.has(p.id)).map((p) => p.id);
+    if (came.length) return came.length === 1 ? came[0] + ' joined' : came.length + ' people joined';
+    if (went.length) return went.length === 1 ? went[0] + ' left' : went.length + ' people left';
+    return '';
+  }
+
+  function onShareState(json) {
+    let st;
+    try { st = JSON.parse(json); } catch (e) { return; }
+    if (!st || typeof st !== 'object' || !Array.isArray(st.people)) return;
+    const before = shareState;
+    shareState = st;
+    giving = false;
+    setRole(!!st.control, !!st.layout);
+    const said = shareNews(before, st);
+    if (said) {
+      news = said;
+      clearTimeout(newsTimer);
+      newsTimer = setTimeout(() => { news = ''; renderShare(); }, 2600);
+    }
+    renderShare();
+  }
+
+  // A page given the screen sizes it to its own window, once the screen's
+  // size is known.
+  let sizeCheck = false;
+  function checkSize() {
+    if (!sizeCheck || !canLayout || ended || !display.getWidth()) return;
+    sizeCheck = false;
+    const d = optimalDims();
+    if (display.getWidth() !== d.w || display.getHeight() !== d.h) {
+      try { guac.sendSize(d.w, d.h); } catch (e) {}
+    }
+  }
+
+  function setRole(input, layout) {
+    const gained = layout && !canLayout, lost = !layout && canLayout;
+    const changed = input !== canInput;
+    canInput = input;
+    canLayout = layout;
+    if (changed) {
+      updateKeys();
+      applyCursor();
+    }
+    if (lost) dropScheme();
+    if (gained) {
+      if (terminal && scheme.now !== null) openSchemeStream();
+      sizeCheck = true;
+      checkSize();
+    }
+    renderTerm();
+  }
+
+  function shareTabWords(st) {
+    const others = st.people.length - 1;
+    if (st.control && st.mode === 'multi-operator') {
+      return ['Shared control', others === 1 ? '1 other' : others + ' others'];
+    }
+    if (st.control) return ['You have control', others + ' watching'];
+    return ['Watching as ' + st.you, ''];
+  }
+
+  function renderShare() {
+    const st = shareState;
+    const show = !!st && !ended && st.mode !== 'exclusive' &&
+      (st.people.length > 1 || !st.control || news !== '');
+    shareTab.hidden = !show;
+    if (!show) {
+      if (panelOpen === sharePanel) openPanel(null);
+      return;
+    }
+    const [text, dim] = news ? [news, ''] : shareTabWords(st);
+    shareTab.textContent = text;
+    if (dim) {
+      const d = document.createElement('span');
+      d.className = 'dim';
+      d.textContent = dim;
+      shareTab.append(' ', d);
+    }
+    shareTab.dataset.role = st.control ? 'control' : st.waiting ? 'waiting' : 'watch';
+    shareTab.classList.toggle('lit', news !== '');
+    renderSharePanel(st);
+  }
+
+  function renderSharePanel(st) {
+    const single = st.mode === 'single-operator';
+    const canGive = single && st.control;
+    const you = document.createElement('b');
+    you.textContent = st.you;
+    let title, words;
+    if (st.control && !single) {
+      title = 'Shared control';
+      words = ['Everyone here can type and point.'];
+      if (!st.layout) words.push(' The screen size follows whoever has been here longest.');
+    } else if (st.control) {
+      title = 'You have control';
+      words = [st.people.length > 1
+        ? 'Only you can type and point. To hand over, give control to someone below.'
+        : 'Nobody else is here.'];
+    } else {
+      title = 'Watching';
+      if (st.read_only) {
+        words = ['This link can only watch. Others see you as ', you, '.'];
+      } else if (single && st.operator) {
+        words = [st.operator + ' has control. To get it, tell them your ID: ', you, '.'];
+      } else if (single && st.waiting) {
+        words = [st.waiting + ' left. Unless they are back in a few seconds, control goes to ' +
+                 'whoever has been here longest. Your ID is ', you, '.'];
+      } else {
+        words = ['Nobody here can take control. Your ID is ', you, '.'];
+      }
+    }
+    spTitle.textContent = title;
+    spWords.replaceChildren(...words);
+
+    const rows = st.people.map((p) => {
+      const li = document.createElement('li');
+      const id = document.createElement('span');
+      id.className = 'sp-id';
+      id.textContent = p.id;
+      li.append(id);
+      if (p.id === st.you) {
+        const tag = document.createElement('span');
+        tag.className = 'sp-you';
+        tag.textContent = 'You';
+        li.append(tag);
+      }
+      if (canGive && p.id !== st.you && !p.read_only) {
+        const give = document.createElement('button');
+        give.type = 'button';
+        give.className = 'sp-give';
+        give.textContent = 'Give control';
+        give.setAttribute('aria-label', 'Give control to ' + p.id);
+        give.dataset.id = p.id;
+        give.disabled = giving;
+        li.append(give);
+        return li;
+      }
+      const role = document.createElement('span');
+      role.className = 'sp-role';
+      if (p.read_only) role.textContent = 'Can only watch';
+      else if (single && p.control) { role.textContent = 'Has control'; role.classList.add('on'); }
+      else if (single) role.textContent = 'Watching';
+      li.append(role);
+      return li;
+    });
+    // Keep focus on the list when it is redrawn under the keyboard.
+    const focused = sharePanel.contains(document.activeElement) && document.activeElement.dataset
+      ? document.activeElement.dataset.id : undefined;
+    spList.replaceChildren(...rows);
+    if (focused) {
+      const again = spList.querySelector('[data-id="' + focused + '"]');
+      (again && !again.disabled ? again : sharePanel.querySelector('button:not(:disabled)') || shareTab).focus();
+    }
+  }
+
+  shareTab.addEventListener('click', () => togglePanel(sharePanel));
+  spList.addEventListener('click', (e) => {
+    const give = e.target.closest('.sp-give');
+    if (!give || give.disabled || !shareState || !shareState.control) return;
+    tunnel.sendMessage(SHARE_OP, 'give', give.dataset.id);
+    // Until guacweb says who has control; if nothing changes, try again.
+    giving = true;
+    for (const b of spList.querySelectorAll('.sp-give')) b.disabled = true;
+    clearTimeout(givingTimer);
+    givingTimer = setTimeout(() => { giving = false; renderShare(); }, 3000);
+  });
+
+  // guacweb's word on the session comes on its own instruction, which the
+  // client would ignore. The client still sees it, to know the tunnel is
+  // alive.
+  const handleInstruction = tunnel.oninstruction;
+  tunnel.oninstruction = (opcode, args) => {
+    if (opcode === SHARE_OP && args[0] === 'state') onShareState(args[1]);
+    handleInstruction(opcode, args);
+  };
+
   // Auto-fit on remote display resize. Sizing is read from mainEl (the outer
   // viewport) using offsetWidth/offsetHeight, matching guacClient.js.
   function fit() {
@@ -664,7 +994,10 @@
     const scale = Math.min(mainEl.offsetWidth / rw, mainEl.offsetHeight / rh);
     display.scale(scale);
   }
-  display.onresize = fit;
+  display.onresize = () => {
+    fit();
+    checkSize();
+  };
 
   // Match guacamole-client (ManagedClient.js getConnectString): remote pixel
   // dimensions are CSS-pixel size × devicePixelRatio, and dpi is 96 × DPR.
@@ -690,17 +1023,20 @@
   // Tell remote to resize when our window resizes — but only when the value
   // actually changed (mirrors mainElementResized in guacClient.js, avoiding
   // redundant sendSize round-trips that would otherwise re-flow the terminal).
+  // In a shared session, only the page that sets the screen size asks.
   let resizeTimer;
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
       const d = optimalDims();
-      if (display.getWidth() !== d.w || display.getHeight() !== d.h) {
+      if (canLayout && (display.getWidth() !== d.w || display.getHeight() !== d.h)) {
         try { guac.sendSize(d.w, d.h); } catch (e) {}
       }
       fit();
     }, 200);
   });
+
+  updateKeys();
 
   // Build initial connect string
   const d0 = optimalDims();
@@ -710,6 +1046,7 @@
   q.set('height', String(d0.h));
   q.set('dpi',    String(d0.dpi));
   if (savedTheme) q.set('color-scheme', savedTheme.value);
+  if (shared) q.set('tab', tabID());
   q.append('audio', 'audio/L16');
   q.append('audio', 'audio/L8');
   q.append('image', 'image/png');

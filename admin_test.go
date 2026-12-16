@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -51,19 +52,146 @@ func TestFilterViewerInput(t *testing.T) {
 
 // fakeGuacd speaks just enough of guacd's handshake: it answers `select` with
 // `args`, collects the client's handshake up to `connect`, replies
-// `ready,$conn-<n>` and then records whatever the client sends.
+// `ready,$conn-<n>` (a join: the ID it selected) and `sync,1`, and then
+// records whatever the client sends.
 type fakeGuacd struct {
 	ln net.Listener
 
-	mu    sync.Mutex
-	conns []*fakeConn
+	mu     sync.Mutex
+	conns  []*fakeConn
+	owners int // connections made, for their IDs
+	// onConnect, if set, sees each user once it sent `connect`. Unless it
+	// returns true, the fake sends it nothing more: onConnect answers.
+	onConnect func(*fakeConn) bool
 }
 
+// fakeConn is one user of guacd: an owner, or one who joined connection id.
 type fakeConn struct {
 	selected string
 	connect  []string
+	width    string // the handshake's, to tell users apart
+	id       string // the guacd connection the user is in
 	conn     net.Conn
-	insts    chan []string
+	insts    chan []string // closed when the client hangs up
+	wmu      sync.Mutex
+	// greeted is closed once guacd answered connect. Tests speak for guacd
+	// only after, as guacd would.
+	greeted chan struct{}
+}
+
+// waitGreeted waits until guacd answered c's connect.
+func (c *fakeConn) waitGreeted(t *testing.T) {
+	t.Helper()
+	select {
+	case <-c.greeted:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("guacd user %s never greeted", c.id)
+	}
+}
+
+// send sends the client one instruction, as guacd would.
+func (c *fakeConn) send(parts ...string) {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	c.conn.Write(encodeInstruction(parts...))
+}
+
+// next returns the next instruction the client sent, or nil once it hung up.
+func (c *fakeConn) next(t *testing.T) []string {
+	t.Helper()
+	select {
+	case inst, ok := <-c.insts:
+		if !ok {
+			return nil
+		}
+		return inst
+	case <-time.After(5 * time.Second):
+		t.Fatalf("guacd user %s (%s) got nothing for 5s", c.id, c.width)
+		return nil
+	}
+}
+
+// until returns what the client sent up to and including the first
+// instruction with opcode op whose arguments start with args.
+func (c *fakeConn) until(t *testing.T, op string, args ...string) [][]string {
+	t.Helper()
+	var got [][]string
+	for {
+		inst := c.next(t)
+		if inst == nil {
+			t.Fatalf("guacd user %s (%s) hung up before %s %v, after %v", c.id, c.width, op, args, got)
+		}
+		got = append(got, inst)
+		if inst[0] == op && len(inst)-1 >= len(args) && reflect.DeepEqual(inst[1:1+len(args)], args) {
+			return got
+		}
+	}
+}
+
+// hangup waits for the client to hang up, and returns what it sent before.
+func (c *fakeConn) hangup(t *testing.T) [][]string {
+	t.Helper()
+	var got [][]string
+	for {
+		inst := c.next(t)
+		if inst == nil {
+			return got
+		}
+		got = append(got, inst)
+	}
+}
+
+// find waits for a user that pred picks.
+func (g *fakeGuacd) find(t *testing.T, what string, pred func(*fakeConn) bool) *fakeConn {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		g.mu.Lock()
+		for _, c := range g.conns {
+			if pred(c) {
+				g.mu.Unlock()
+				c.waitGreeted(t)
+				return c
+			}
+		}
+		g.mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("guacd never got %s", what)
+	return nil
+}
+
+// count says how many users pred picks.
+func (g *fakeGuacd) count(pred func(*fakeConn) bool) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	n := 0
+	for _, c := range g.conns {
+		if pred(c) {
+			n++
+		}
+	}
+	return n
+}
+
+// end ends guacd connection id: every user in it is sent inst, if given,
+// and hung up on.
+func (g *fakeGuacd) end(id string, inst ...string) {
+	g.mu.Lock()
+	var cs []*fakeConn
+	for _, c := range g.conns {
+		if c.id == id {
+			cs = append(cs, c)
+		}
+	}
+	g.mu.Unlock()
+	for _, c := range cs {
+		<-c.greeted
+		if len(inst) > 0 {
+			c.send(inst...)
+		}
+		c.conn.Close()
+	}
 }
 
 var fakeArgs = []string{"VERSION_1_5_0", "hostname", "port", "read-only", "color-scheme"}
@@ -95,27 +223,36 @@ func (g *fakeGuacd) serve(c net.Conn) {
 		return
 	}
 	c.Write(encodeInstruction(append([]string{"args"}, fakeArgs...)...))
-	var connect []string
-	for connect == nil {
+	fc := &fakeConn{selected: sel[1], conn: c, insts: make(chan []string, 1024), greeted: make(chan struct{})}
+	for fc.connect == nil {
 		inst, err := readInstruction(r)
 		if err != nil {
 			return
 		}
-		if inst[0] == "connect" {
-			connect = inst[1:]
+		switch inst[0] {
+		case "connect":
+			fc.connect = inst[1:]
+		case "size":
+			if len(inst) >= 2 {
+				fc.width = inst[1]
+			}
 		}
 	}
-	fc := &fakeConn{selected: sel[1], connect: connect, conn: c, insts: make(chan []string, 64)}
 	g.mu.Lock()
-	g.conns = append(g.conns, fc)
-	n := len(g.conns)
-	g.mu.Unlock()
-	id := "$conn-" + string(rune('0'+n))
 	if strings.HasPrefix(sel[1], "$") {
-		id = sel[1]
+		fc.id = sel[1]
+	} else {
+		g.owners++
+		fc.id = "$conn-" + strconv.Itoa(g.owners)
 	}
-	c.Write(encodeInstruction("ready", id))
-	c.Write(encodeInstruction("sync", "1"))
+	g.conns = append(g.conns, fc)
+	onConnect := g.onConnect
+	g.mu.Unlock()
+	if onConnect == nil || onConnect(fc) {
+		fc.send("ready", fc.id)
+		fc.send("sync", "1")
+	}
+	close(fc.greeted)
 	for {
 		inst, err := readInstruction(r)
 		if err != nil {
@@ -134,6 +271,7 @@ func (g *fakeGuacd) conn(t *testing.T, i int) *fakeConn {
 		if len(g.conns) > i {
 			c := g.conns[i]
 			g.mu.Unlock()
+			c.waitGreeted(t)
 			return c
 		}
 		g.mu.Unlock()
@@ -431,8 +569,9 @@ func TestAdminWatchSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer owner.Close()
-	if got := readUntil(t, owner, "ready"); got[1] != "$conn-1" {
-		t.Fatalf("owner ready = %v", got)
+	// guacd's connection ID lets anyone who reaches guacd join: never sent.
+	if got := readUntil(t, owner, "ready"); got[1] != hiddenConnectionID {
+		t.Fatalf("owner ready = %v, want %s", got, hiddenConnectionID)
 	}
 
 	res, _ := adminLogin(t, srv, mintAdminLogin(secret, time.Now().Add(10*time.Second)))

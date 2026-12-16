@@ -37,7 +37,8 @@ const (
 	adminCookie     = "guacweb_admin"
 )
 
-// liveSession is one open owner tunnel, as listed to admins.
+// liveSession is one open guacd connection, as listed to admins: an owner
+// tunnel's, or a shared session's.
 type liveSession struct {
 	ID       string    `json:"id"`
 	Protocol string    `json:"protocol"`
@@ -52,22 +53,43 @@ type liveSession struct {
 	// directory, if it is being recorded.
 	Recording string `json:"recording,omitempty"`
 	// Meta is the token's meta: labels for admins, in the token's order.
+	// A shared session's is the meta of the token that opened it.
 	Meta metaMap `json:"meta,omitempty"`
+	// Share is the session's share mode. A shared session lists the people
+	// in it, in the order they joined, and Waiting, the ID of the one whose
+	// control is kept for them while they reconnect. Admins are never
+	// among them.
+	Share        string            `json:"share"`
+	Participants []participantView `json:"participants,omitempty"`
+	Waiting      string            `json:"waiting,omitempty"`
 
 	// guacdID is guacd's connection ID ("$uuid"). Anyone who can reach guacd
 	// can join with it, read-write, so it never leaves the server: admins
 	// address sessions by ID instead.
 	guacdID string
 	closed  chan struct{}
+	shared  *sharedSession
+	echo    *pointerEcho
 }
 
 type sessionRegistry struct {
 	mu       sync.Mutex
 	sessions map[string]*liveSession
+	targets  map[string]*target // by targetKey
+
+	// shareGrace, shareAnchorWait and shareEndWait as of the registry's
+	// making.
+	grace, anchorWait, endWait time.Duration
 }
 
 func newSessionRegistry() *sessionRegistry {
-	return &sessionRegistry{sessions: map[string]*liveSession{}}
+	return &sessionRegistry{
+		sessions:   map[string]*liveSession{},
+		targets:    map[string]*target{},
+		grace:      shareGrace,
+		anchorWait: shareAnchorWait,
+		endWait:    shareEndWait,
+	}
 }
 
 func randomID() string {
@@ -80,12 +102,16 @@ func randomID() string {
 
 // add registers s under a fresh random ID and returns that ID.
 func (r *sessionRegistry) add(s *liveSession) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.addLocked(s)
+}
+
+func (r *sessionRegistry) addLocked(s *liveSession) string {
 	s.ID = randomID()
 	s.closed = make(chan struct{})
-	r.mu.Lock()
 	r.sessions[s.ID] = s
-	r.mu.Unlock()
-	log.Printf("session %s opened (%s %s:%s from %s)", s.ID, s.Protocol, s.Hostname, s.Port, s.Client)
+	log.Printf("session %s opened (%s %s:%s from %s, %s)", s.ID, s.Protocol, s.Hostname, s.Port, s.Client, s.Share)
 	return s.ID
 }
 
@@ -115,7 +141,11 @@ func (r *sessionRegistry) list() []liveSession {
 	r.mu.Lock()
 	out := make([]liveSession, 0, len(r.sessions))
 	for _, s := range r.sessions {
-		out = append(out, *s)
+		v := *s
+		if s.shared != nil {
+			v.Participants, v.Waiting = s.shared.views()
+		}
+		out = append(out, v)
 	}
 	r.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
@@ -127,25 +157,32 @@ func (r *sessionRegistry) list() []liveSession {
 	return out
 }
 
-// watch looks up a session for a viewer and counts the viewer in. release
-// must be called when the viewer leaves.
-func (r *sessionRegistry) watch(id string) (guacdID string, closed <-chan struct{}, release func(), ok bool) {
+// watched is what an admin's tunnel needs of the session it shows.
+type watched struct {
+	guacdID string
+	closed  <-chan struct{}
+	echo    *pointerEcho
+	release func() // called when the admin leaves
+}
+
+// watch looks up a session for an admin and counts the admin in.
+func (r *sessionRegistry) watch(id string) (watched, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s, ok := r.sessions[id]
 	if !ok {
-		return "", nil, nil, false
+		return watched{}, false
 	}
 	s.Viewers++
 	var once sync.Once
-	release = func() {
+	release := func() {
 		once.Do(func() {
 			r.mu.Lock()
 			s.Viewers--
 			r.mu.Unlock()
 		})
 	}
-	return s.guacdID, s.closed, release, true
+	return watched{s.guacdID, s.closed, s.echo, release}, true
 }
 
 // Admin login proofs are "<exp>.<nonce>.<hex hmac>" with
@@ -358,7 +395,8 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 //	POST /admin/login              {"login": proof} → session cookie
 //	POST /admin/logout             clears the cookie
 //	GET  /admin/sessions           open sessions, plus the csrf token for viewing
-//	GET  /admin/websocket-tunnel   read-only view of one session (?id=&csrf=)
+//	GET  /admin/websocket-tunnel   read-only view of one session (?id=&csrf=),
+//	                               or control of it with control=1
 //
 // and the recordings (see registerRecordingAdmin).
 func registerAdmin(mux *http.ServeMux, auth *adminAuth, reg *sessionRegistry, recs *recordingStore, guacdAddr string, modtime time.Time) {
@@ -423,28 +461,45 @@ func registerAdmin(mux *http.ServeMux, auth *adminAuth, reg *sessionRegistry, re
 			return
 		}
 		id := q.Get("id")
-		guacdID, closed, release, ok := reg.watch(id)
+		ws, ok := reg.watch(id)
 		if !ok {
 			http.Error(w, "no such session", http.StatusNotFound)
 			return
 		}
-		defer release()
-		log.Printf("admin %s watching session %s", r.RemoteAddr, id)
+		defer ws.release()
 
 		// Joining an existing connection: `select` takes guacd's connection
 		// ID instead of a protocol, and read-only=true makes guacd drop this
 		// user's input and size changes.
 		p := &TokenPayload{
-			Protocol:   guacdID,
+			Protocol:   ws.guacdID,
 			Parameters: map[string]string{"read-only": "true"},
 		}
 		ci := clientInfoFromQuery(q)
 		ci.Audio = nil // a wall of sessions must not all play sound
-		serveTunnel(w, r, guacdAddr, p, ci, tunnelOptions{
+		opt := tunnelOptions{
 			label:    "view " + id,
 			readOnly: true,
-			stop:     closed,
-		})
+			stop:     ws.closed,
+		}
+		if q.Get("control") == "1" {
+			// Read-write in guacd, whatever the session's share mode, for
+			// keyboard, pointer and clipboard alone (see adminGate). Nobody
+			// in the session is told.
+			p.Parameters["read-only"] = ""
+			g := &adminGate{echo: ws.echo}
+			opt = tunnelOptions{
+				label:   "control " + id,
+				input:   g.fromBrowser,
+				opened:  func(t *tunnel) { g.attach(t.toGuacd) },
+				release: g.release,
+				stop:    ws.closed,
+			}
+			log.Printf("admin %s took control of session %s", r.RemoteAddr, id)
+		} else {
+			log.Printf("admin %s watching session %s", r.RemoteAddr, id)
+		}
+		serveTunnel(w, r, guacdAddr, p, ci, opt)
 	})
 
 	registerRecordingAdmin(mux, auth, recs)

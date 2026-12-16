@@ -50,7 +50,11 @@ type TokenPayload struct {
 	// Meta labels the session for admins, e.g. {"id": "u123", "name":
 	// "Alice"}. guacweb gives no key a meaning; only /admin shows them.
 	Meta metaMap `json:"meta,omitempty"`
-	Exp  int64   `json:"exp,omitempty"`
+	// Share says how tunnels to the same target share it: "separate" (the
+	// default), "single-operator", "multi-operator" or "exclusive". See
+	// share.go.
+	Share string `json:"share,omitempty"`
+	Exp   int64  `json:"exp,omitempty"`
 }
 
 // metaMap is a JSON object of strings that keeps its keys in the order the
@@ -121,11 +125,16 @@ func (m metaMap) set(key, value string) metaMap {
 
 // Guacamole protocol status codes (subset). See guacamole/protocol.h upstream.
 const (
-	guacStatusServerError       = 0x0200
-	guacStatusUpstreamTimeout   = 0x0202
-	guacStatusUpstreamError     = 0x0203
-	guacStatusUpstreamNotFound  = 0x0207
-	guacStatusUpstreamUnavail   = 0x0208
+	guacStatusUnsupported      = 0x0100
+	guacStatusServerError      = 0x0200
+	guacStatusUpstreamTimeout  = 0x0202
+	guacStatusUpstreamError    = 0x0203
+	guacStatusResourceConflict = 0x0205
+	guacStatusUpstreamNotFound = 0x0207
+	guacStatusUpstreamUnavail  = 0x0208
+	guacStatusSessionConflict  = 0x0209
+	guacStatusSessionClosed    = 0x020B
+	guacStatusClientForbidden  = 0x0303
 )
 
 func decodeBase64URL(s string) ([]byte, error) {
@@ -159,6 +168,11 @@ func verifyToken(tok string, secret []byte) (*TokenPayload, error) {
 	}
 	if p.Protocol == "" {
 		return nil, errors.New("missing protocol")
+	}
+	// A mode this guacweb does not know could promise what it does not
+	// keep, such as a seat nobody else may take.
+	if !validShare(p.Share) {
+		return nil, fmt.Errorf("unknown share %q", p.Share)
 	}
 	return &p, nil
 }
@@ -357,53 +371,80 @@ func tunnelHandler(secret []byte, guacdAddr string, reg *sessionRegistry, recs *
 		if h, _, err := net.SplitHostPort(client); err == nil {
 			client = h
 		}
-		// Register the session with the admin console once guacd says it is
-		// up, and record it if recording is on; undo both when the tunnel
-		// closes.
-		onReady := func(guacdID string) (func(), *recording) {
-			started := time.Now()
-			s := &liveSession{
-				Protocol: payload.Protocol,
-				Title:    payload.Title,
-				Hostname: payload.Parameters["hostname"],
-				Port:     payload.Parameters["port"],
-				Username: payload.Parameters["username"],
-				Meta:     payload.Meta,
-				Client:   client,
-				Started:  started.UTC(),
-				guacdID:  guacdID,
-			}
-			id := reg.add(s)
-			rec := recs.start(recordingMeta{
-				Session:  id,
-				Protocol: s.Protocol,
-				Title:    s.Title,
-				Hostname: s.Hostname,
-				Port:     s.Port,
-				Username: s.Username,
-				Meta:     s.Meta,
-				Client:   client,
-				Started:  started,
-			})
-			if rec != nil {
-				reg.setRecording(id, rec.rel)
-			}
-			return func() {
-				if rec != nil {
-					rec.close()
-				}
-				reg.remove(id)
-			}, rec
-		}
 		ci := clientInfoFromQuery(q)
 		// The page may only pick what guacd would let it change during the
 		// session anyway, which a read-only session cannot.
-		if v := q.Get("color-scheme"); len(v) <= maxColorScheme && payload.Parameters["read-only"] != "true" {
+		if v := q.Get("color-scheme"); len(v) <= maxColorScheme && !tokenReadOnly(payload) {
 			ci.ColorScheme = v
 		}
-		serveTunnel(w, r, guacdAddr, payload, ci,
-			tunnelOptions{label: payload.Protocol, onReady: onReady})
+		// Upgrade the WebSocket BEFORE anything can fail, so that the page
+		// hears why as a Guacamole "error" instruction, which guac.onerror
+		// can render with a code and a message. An HTTP error from a failed
+		// upgrade collapses into a generic WebSocket close on the browser
+		// side and is invisible to the user.
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		t := newTunnel(ws)
+		defer t.close()
+		a := reg.admit(payload, ci, client, validTab(q.Get("tab")))
+		switch {
+		case a.err != nil:
+			log.Printf("tunnel turned away (%s from %s): %s", payload.Protocol, client, a.err.msg)
+			t.sayError(a.err)
+		case a.s != nil:
+			serveParticipant(t, guacdAddr, recs, a, payload, ci)
+		default:
+			defer reg.releaseSeparate(a.key)
+			serveOwner(t, guacdAddr, reg, recs, payload, ci, client)
+		}
 	}
+}
+
+// serveOwner runs a tunnel with a guacd connection of its own: listed for
+// admins, and recorded if recording is on, from when guacd says it is up
+// until the tunnel closes.
+func serveOwner(t *tunnel, guacdAddr string, reg *sessionRegistry, recs *recordingStore, p *TokenPayload, ci clientInfo, client string) {
+	echo := &pointerEcho{}
+	onReady := func(guacdID string) (func(), *recording) {
+		started := time.Now()
+		s := &liveSession{
+			Protocol: p.Protocol,
+			Title:    p.Title,
+			Hostname: p.Parameters["hostname"],
+			Port:     p.Parameters["port"],
+			Username: p.Parameters["username"],
+			Meta:     p.Meta,
+			Client:   client,
+			Started:  started.UTC(),
+			Share:    shareSeparate,
+			guacdID:  guacdID,
+			echo:     echo,
+		}
+		id := reg.add(s)
+		rec := recs.start(recordingMeta{
+			Session:  id,
+			Protocol: s.Protocol,
+			Title:    s.Title,
+			Hostname: s.Hostname,
+			Port:     s.Port,
+			Username: s.Username,
+			Meta:     s.Meta,
+			Client:   client,
+			Started:  started,
+		})
+		if rec != nil {
+			reg.setRecording(id, rec.rel)
+		}
+		return func() {
+			if rec != nil {
+				rec.close()
+			}
+			reg.remove(id)
+		}, rec
+	}
+	t.bridge(guacdAddr, p, ci, tunnelOptions{label: p.Protocol, onReady: onReady, echo: echo})
 }
 
 type tunnelOptions struct {
@@ -417,60 +458,129 @@ type tunnelOptions struct {
 	// passive viewer needs (see viewerOpcodes). guacd already ignores input
 	// from a read-only user; this keeps it from ever reaching guacd.
 	readOnly bool
-	// stop, if non-nil, closes the tunnel when it is closed.
-	stop <-chan struct{}
+	// input, if set, takes each browser frame in place of the tunnel, and
+	// sends on to guacd what it lets through. An error closes the tunnel.
+	input func([]byte) error
+	// opened, if set, is called once the handshake is done, before any
+	// instruction goes either way.
+	opened func(*tunnel)
+	// release, if set, is called as the tunnel closes, while guacd still
+	// listens.
+	release func()
+	// echo, if set, drops the pointer moves of an admin in control from
+	// what the page is shown.
+	echo *pointerEcho
+	// stop, if non-nil, closes the tunnel when it is closed, after telling
+	// the page stopErr(), if that is set and not nil.
+	stop    <-chan struct{}
+	stopErr func() *guacError
+	// lastWords, if set, says what to tell the page when guacd closes the
+	// connection without a word.
+	lastWords func() *guacError
 }
 
-// serveTunnel upgrades the request to a WebSocket, runs the guacd handshake
-// for p and bridges Guacamole instructions in both directions until either
-// side closes.
+// guacdWriteWait bounds one write to guacd.
+const guacdWriteWait = 15 * time.Second
+
+// hiddenConnectionID stands in for guacd's connection ID in what pages are
+// sent. Anyone who can reach guacd can join a connection by its ID,
+// read-write, so the real one never leaves the server.
+const hiddenConnectionID = "$guacweb"
+
+// tunnel is one page's WebSocket, and its connection to guacd once bridge
+// opens one.
+type tunnel struct {
+	ws   *websocket.Conn
+	wmu  sync.Mutex
+	done chan struct{} // closed when the tunnel closes
+	once sync.Once
+	said atomic.Bool // the page was sent an error or disconnect
+
+	gmu   sync.Mutex
+	guacd net.Conn
+}
+
+func newTunnel(ws *websocket.Conn) *tunnel {
+	return &tunnel{ws: ws, done: make(chan struct{})}
+}
+
+// toBrowser sends one frame of instructions to the page.
+func (t *tunnel) toBrowser(b []byte) error {
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	return t.ws.WriteMessage(websocket.TextMessage, b)
+}
+
+// sayError tells the page why the tunnel ends, unless it has been told.
+func (t *tunnel) sayError(e *guacError) {
+	if e == nil || t.said.Swap(true) {
+		return
+	}
+	_ = t.toBrowser(e.instruction())
+}
+
+// toGuacd sends instructions to guacd.
+func (t *tunnel) toGuacd(b []byte) error {
+	t.gmu.Lock()
+	defer t.gmu.Unlock()
+	if t.guacd == nil {
+		return net.ErrClosed
+	}
+	t.guacd.SetWriteDeadline(time.Now().Add(guacdWriteWait))
+	_, err := t.guacd.Write(b)
+	return err
+}
+
+func (t *tunnel) close() {
+	t.once.Do(func() {
+		close(t.done)
+		t.ws.Close()
+	})
+}
+
+// serveTunnel upgrades the request to a WebSocket and bridges it to guacd.
 func serveTunnel(w http.ResponseWriter, r *http.Request, guacdAddr string, p *TokenPayload, ci clientInfo, opt tunnelOptions) {
-	// Upgrade WebSocket BEFORE talking to guacd so that any backend failure
-	// surfaces to the browser as a Guacamole "error" instruction (which
-	// guac.onerror can render with a code + message). HTTP 502 from a
-	// failed upgrade collapses into a generic WebSocket close on the
-	// browser side and is invisible to the user.
 	ws, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
-	defer ws.Close()
+	t := newTunnel(ws)
+	defer t.close()
+	t.bridge(guacdAddr, p, ci, opt)
+}
 
-	var wmu sync.Mutex
-	writeText := func(b []byte) error {
-		wmu.Lock()
-		defer wmu.Unlock()
-		return ws.WriteMessage(websocket.TextMessage, b)
-	}
-	sendGuacError := func(msg string, code int) {
-		_ = writeText(encodeInstruction("error", msg, strconv.Itoa(code)))
-	}
-
+// bridge runs the guacd handshake for p and carries Guacamole instructions
+// both ways until either side closes, or opt.stop does.
+func (t *tunnel) bridge(guacdAddr string, p *TokenPayload, ci clientInfo, opt tunnelOptions) {
 	guacd, err := net.DialTimeout("tcp", guacdAddr, 10*time.Second)
 	if err != nil {
 		log.Printf("guacd dial (%s): %v", guacdAddr, err)
-		sendGuacError("Cannot reach guacd at "+guacdAddr+": "+err.Error(),
-			guacStatusUpstreamNotFound)
+		t.sayError(&guacError{"Cannot reach guacd at " + guacdAddr + ": " + err.Error(), guacStatusUpstreamNotFound})
 		return
 	}
-	defer guacd.Close()
+	t.gmu.Lock()
+	t.guacd = guacd
+	t.gmu.Unlock()
+	var closeOnce sync.Once
+	closeAll := func() {
+		t.close()
+		closeOnce.Do(func() {
+			if opt.release != nil {
+				opt.release()
+			}
+			guacd.Close()
+		})
+	}
+	defer closeAll()
 
 	grw := bufio.NewReadWriter(bufio.NewReaderSize(guacd, 64*1024), bufio.NewWriterSize(guacd, 64*1024))
 	if err := handshake(grw, p, ci); err != nil {
 		log.Printf("handshake failed (%s): %v", opt.label, err)
-		sendGuacError("guacd handshake failed: "+err.Error(),
-			guacStatusUpstreamError)
+		t.sayError(&guacError{"guacd handshake failed: " + err.Error(), guacStatusUpstreamError})
 		return
 	}
-
-	done := make(chan struct{})
-	var once sync.Once
-	closeAll := func() {
-		once.Do(func() {
-			close(done)
-			ws.Close()
-			guacd.Close()
-		})
+	if opt.opened != nil {
+		opt.opened(t)
 	}
 
 	// The owner's input goroutine reads the recording, which the output
@@ -481,8 +591,11 @@ func serveTunnel(w http.ResponseWriter, r *http.Request, guacdAddr string, p *To
 		go func() {
 			select {
 			case <-opt.stop:
+				if opt.stopErr != nil {
+					t.sayError(opt.stopErr())
+				}
 				closeAll()
-			case <-done:
+			case <-t.done:
 			}
 		}()
 	}
@@ -501,7 +614,7 @@ func serveTunnel(w http.ResponseWriter, r *http.Request, guacdAddr string, p *To
 				cleanup()
 			}
 		}()
-		readySeen := opt.onReady == nil
+		readySeen := false
 		var rec *recording
 		const maxBatch = 32 * 1024
 		buf := bytes.NewBuffer(make([]byte, 0, maxBatch))
@@ -509,20 +622,39 @@ func serveTunnel(w http.ResponseWriter, r *http.Request, guacdAddr string, p *To
 		// exactly as sent, so recording re-encodes nothing.
 		var recInsts [][]string
 		var recEncs [][]byte
-		add := func(inst []string) {
-			if !readySeen && len(inst) >= 2 && inst[0] == "ready" {
-				readySeen = true
-				cleanup, rec = opt.onReady(inst[1])
-				if rec != nil {
-					recPtr.Store(rec)
-				}
-			}
-			enc := encodeInstruction(inst...)
-			buf.Write(enc)
+		record := func(inst []string, enc []byte) {
 			if rec != nil {
 				recInsts = append(recInsts, inst)
 				recEncs = append(recEncs, enc)
 			}
+		}
+		add := func(inst []string) {
+			switch inst[0] {
+			case "ready":
+				if !readySeen && len(inst) >= 2 {
+					readySeen = true
+					if opt.onReady != nil {
+						cleanup, rec = opt.onReady(inst[1])
+						if rec != nil {
+							recPtr.Store(rec)
+						}
+					}
+				}
+				inst = []string{"ready", hiddenConnectionID}
+			case "msg":
+				// guacd's word to an owner on who joins and leaves.
+				return
+			case "error", "disconnect":
+				t.said.Store(true)
+			case "mouse":
+				if len(inst) >= 3 && opt.echo.matches(inst[1], inst[2]) {
+					record(inst, encodeInstruction(inst...))
+					return
+				}
+			}
+			enc := encodeInstruction(inst...)
+			buf.Write(enc)
+			record(inst, enc)
 		}
 		send := func() error {
 			if len(recInsts) > 0 {
@@ -531,13 +663,27 @@ func serveTunnel(w http.ResponseWriter, r *http.Request, guacdAddr string, p *To
 				clear(recEncs)
 				recInsts, recEncs = recInsts[:0], recEncs[:0]
 			}
-			err := writeText(buf.Bytes())
+			if buf.Len() == 0 {
+				return nil
+			}
+			err := t.toBrowser(buf.Bytes())
 			buf.Reset()
 			return err
+		}
+		// guacd closed the connection: the page hears why, if it has not.
+		hangUp := func() {
+			select {
+			case <-t.done:
+			default:
+				if opt.lastWords != nil && !t.said.Load() {
+					t.sayError(opt.lastWords())
+				}
+			}
 		}
 		for {
 			inst, err := readInstruction(grw.Reader)
 			if err != nil {
+				hangUp()
 				return
 			}
 			add(inst)
@@ -545,6 +691,7 @@ func serveTunnel(w http.ResponseWriter, r *http.Request, guacdAddr string, p *To
 				inst, err := readInstruction(grw.Reader)
 				if err != nil {
 					_ = send()
+					hangUp()
 					return
 				}
 				add(inst)
@@ -559,9 +706,15 @@ func serveTunnel(w http.ResponseWriter, r *http.Request, guacdAddr string, p *To
 	go func() {
 		defer closeAll()
 		for {
-			_, data, err := ws.ReadMessage()
+			_, data, err := t.ws.ReadMessage()
 			if err != nil {
 				return
+			}
+			if opt.input != nil {
+				if opt.input(data) != nil {
+					return
+				}
+				continue
 			}
 			if opt.readOnly {
 				if data, err = filterViewerInput(data); err != nil {
@@ -574,13 +727,13 @@ func serveTunnel(w http.ResponseWriter, r *http.Request, guacdAddr string, p *To
 			if rec := recPtr.Load(); rec != nil {
 				rec.input(data)
 			}
-			if _, err := guacd.Write(data); err != nil {
+			if t.toGuacd(data) != nil {
 				return
 			}
 		}
 	}()
 
-	<-done
+	<-t.done
 	log.Printf("tunnel closed (%s)", opt.label)
 }
 
@@ -693,6 +846,7 @@ func handleConnectSign(w http.ResponseWriter, r *http.Request, secret []byte) {
 		Parameters map[string]string `json:"parameters"`
 		Title      string            `json:"title"`
 		Meta       metaMap           `json:"meta"`
+		Share      string            `json:"share"`
 		TTLSeconds int64             `json:"ttl_seconds"`
 	}
 	if err := json.Unmarshal([]byte(req.Payload), &p); err != nil {
@@ -701,6 +855,10 @@ func handleConnectSign(w http.ResponseWriter, r *http.Request, secret []byte) {
 	}
 	if p.Protocol == "" {
 		http.Error(w, "missing protocol", http.StatusBadRequest)
+		return
+	}
+	if !validShare(p.Share) {
+		http.Error(w, "bad share", http.StatusBadRequest)
 		return
 	}
 	if p.TTLSeconds < 0 {
@@ -712,6 +870,7 @@ func handleConnectSign(w http.ResponseWriter, r *http.Request, secret []byte) {
 		Parameters: p.Parameters,
 		Title:      p.Title,
 		Meta:       p.Meta,
+		Share:      p.Share,
 	}
 	// ttl_seconds == 0 (or omitted) mints a token without exp, i.e. one that
 	// never expires — the same as `guacweb sign` without --ttl.
@@ -758,6 +917,7 @@ func newMux(sub fs.FS, modtime time.Time, secret []byte, guacdAddr string, recs 
 	reg := newSessionRegistry()
 	registerAdmin(mux, newAdminAuth(secret), reg, recs, guacdAddr, modtime)
 	mux.Handle("/websocket-tunnel", tunnelHandler(secret, guacdAddr, reg, recs))
+	mux.Handle("/api/check", checkHandler(secret, reg))
 	mux.Handle("/connect", connectHandler(sub, modtime, secret))
 	static := staticHandler(sub, modtime)
 	// The .guac player plays files from the visitor's own disk; it never
@@ -802,6 +962,12 @@ func runServe() {
 		tlsCert, tlsKey = c, k
 		log.Printf("using self-signed cert at %s (browser will warn)", filepath.Dir(c))
 	}
+
+	grace, err := parseShareGrace(os.Getenv("GUACWEB_SHARE_GRACE"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	shareGrace = grace
 
 	recCfg, err := recordingConfigFromEnv()
 	if err != nil {
@@ -909,6 +1075,19 @@ func ensureSelfSignedCert(dir string) (string, string, error) {
 	return certPath, keyPath, nil
 }
 
+// parseShareGrace reads GUACWEB_SHARE_GRACE: a duration such as 10s, or 0
+// for none. Unset is the default.
+func parseShareGrace(v string) (time.Duration, error) {
+	if v == "" {
+		return defaultShareGrace, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("bad GUACWEB_SHARE_GRACE %q: want a duration such as 10s, or 0", v)
+	}
+	return d, nil
+}
+
 func envBool(name string) bool {
 	switch strings.ToLower(os.Getenv(name)) {
 	case "1", "true", "yes", "on":
@@ -923,11 +1102,11 @@ func runSign(args []string) {
 		log.Fatal("GUACWEB_SECRET is required")
 	}
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: guacweb sign <protocol> [key=value ...] [--ttl=24h] [--title=…] [--meta=key=value ...]")
+		fmt.Fprintln(os.Stderr, "usage: guacweb sign <protocol> [key=value ...] [--ttl=24h] [--title=…] [--meta=key=value ...] [--share=separate|single-operator|multi-operator|exclusive]")
 		os.Exit(2)
 	}
 	var ttl time.Duration
-	var protocol, title string
+	var protocol, title, share string
 	var meta metaMap
 	params := map[string]string{}
 	for _, a := range args {
@@ -946,6 +1125,11 @@ func runSign(args []string) {
 				log.Fatalf("expected --meta=key=value, got %q", a)
 			}
 			meta = meta.set(k, v)
+		case strings.HasPrefix(a, "--share="):
+			share = strings.TrimPrefix(a, "--share=")
+			if !validShare(share) {
+				log.Fatalf("bad --share %q: want separate, single-operator, multi-operator or exclusive", share)
+			}
 		case protocol == "":
 			protocol = a
 		default:
@@ -956,7 +1140,7 @@ func runSign(args []string) {
 			params[a[:i]] = a[i+1:]
 		}
 	}
-	p := TokenPayload{Protocol: protocol, Parameters: params, Title: title, Meta: meta}
+	p := TokenPayload{Protocol: protocol, Parameters: params, Title: title, Meta: meta, Share: share}
 	if ttl > 0 {
 		p.Exp = time.Now().Add(ttl).Unix()
 	}

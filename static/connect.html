@@ -136,6 +136,15 @@ drive-path=/mnt/share"></textarea>
       <label for="title">Page title</label>
       <input type="text" id="title" placeholder="Shown in the browser tab once connected">
 
+      <label for="share">When others open the same connection</label>
+      <select id="share">
+        <option value="">Each gets a session of their own</option>
+        <option value="single-operator">They watch; one person has control</option>
+        <option value="multi-operator">Everyone shares control</option>
+        <option value="exclusive">They are turned away while it is in use</option>
+      </select>
+      <p class="hint">The same connection is the same host, port and user. While a session is open there, its choice applies.</p>
+
       <div class="meta-head">
         <span class="label" id="meta-label">Meta</span>
         <button type="button" class="small" id="meta-add">+ Add</button>
@@ -336,6 +345,8 @@ drive-path=/mnt/share"></textarea>
       const payload = { protocol, parameters, ttl_seconds: ttlMin * 60 };
       if (title) payload.title = title;
       if (meta) payload.meta = meta;
+      const share = $('share').value;
+      if (share) payload.share = share;
       const ts = Math.floor(Date.now() / 1000);
       const nonce = randomNonce();
       const payloadJson = JSON.stringify(payload);
