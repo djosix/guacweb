@@ -1385,6 +1385,58 @@ func TestShareAdminControlSeparate(t *testing.T) {
 	}
 }
 
+// guacd lets go of an owner who stopped answering, as a frozen tab or a
+// sleeping computer does, and says so, but keeps its socket open until the
+// owner writes again. The session ends all the same: it leaves the admin's
+// list and its viewers go, instead of keeping guacd's connection up for
+// nobody, which taking control would then find gone.
+func TestGuacdDropsOwner(t *testing.T) {
+	srv, g := shareServer(t, 0, nil)
+	adm := newAdmin(t, srv)
+	a := openPage(t, srv, shareToken(""), tabA, 1001)
+	a.until("sync", "1")
+	list := adm.waitSessions("listed", func(s []liveSession) bool { return len(s) == 1 })
+	view := adm.view(list[0].ID, false)
+	view.until("sync", "1")
+
+	ow := owner(t, g)
+	ow.send("error", "User is not responding.", "776")
+	ow.send("disconnect")
+	wantError(t, a.ended(), 776, "not responding")
+	ow.hangup(t)
+	adm.waitSessions("empty", func(s []liveSession) bool { return len(s) == 0 })
+	view.ended()
+}
+
+// A page that stops reading ends its tunnel once a write to it has waited
+// pageWriteWait, rather than leaving guacd's side of it waiting.
+func TestPageStopsReading(t *testing.T) {
+	old := pageWriteWait
+	pageWriteWait = 200 * time.Millisecond
+	t.Cleanup(func() { pageWriteWait = old })
+	srv, g := shareServer(t, 0, nil)
+	adm := newAdmin(t, srv)
+	q := url.Values{"token": {shareToken("")}, "width": {"1001"}, "height": {"700"}}
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/websocket-tunnel?"+q.Encode(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	adm.waitSessions("listed", func(s []liveSession) bool { return len(s) == 1 })
+
+	// Nothing reads ws: guacd's output piles up until a write to it waits
+	// too long. Once guacweb hangs up, these writes fail fast.
+	ow := owner(t, g)
+	go func() {
+		blob := strings.Repeat("A", 64*1024)
+		for i := 0; i < 4096; i++ {
+			ow.send("blob", "1", blob)
+		}
+	}()
+	ow.hangup(t)
+	adm.waitSessions("empty", func(s []liveSession) bool { return len(s) == 0 })
+}
+
 func TestCheckAPI(t *testing.T) {
 	srv, _ := shareServer(t, 0, nil)
 	req, _ := http.NewRequest("OPTIONS", srv.URL+"/api/check", nil)

@@ -400,6 +400,7 @@ def admin_login_url(base: str, secret: bytes, ttl_seconds: int = 10) -> str:
 - Each tunnel that reaches guacd's `ready` is registered in memory under a random ID, and unregistered when the tunnel closes. A shared session is registered once, however many people are in it.
 - Watching a session joins the existing guacd connection (`select` with its connection ID) with `read-only=true`. guacd ignores a read-only user's keyboard, mouse, clipboard and resize, and `guacweb` drops them before they reach guacd as well. guacd connection IDs never leave the server.
 - When the user's tunnel closes, `guacweb` closes its viewers too, so a watching admin never keeps a remote session alive. A shared session's viewers close when the session does.
+- A tunnel closes once guacd sends its user an error or a disconnect, even while the page's WebSocket stays open. guacd lets go of a page that sends nothing for 15 seconds, as a frozen background tab or a sleeping computer does; `guacweb` also lets go of a page that has not taken what it was sent within 15 seconds.
 
 ### Taking control
 

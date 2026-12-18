@@ -486,6 +486,12 @@ type tunnelOptions struct {
 // guacdWriteWait bounds one write to guacd.
 const guacdWriteWait = 15 * time.Second
 
+// pageWriteWait bounds one write to a page. A page that stops reading, as a
+// frozen tab, a sleeping computer or a lost network does, ends its tunnel
+// instead of keeping it, and its part in guacd's connection, open. A var for
+// the tests: each tunnel keeps the value it opened with.
+var pageWriteWait = 15 * time.Second
+
 // hiddenConnectionID stands in for guacd's connection ID in what pages are
 // sent. Anyone who can reach guacd can join a connection by its ID,
 // read-write, so the real one never leaves the server.
@@ -494,24 +500,26 @@ const hiddenConnectionID = "$guacweb"
 // tunnel is one page's WebSocket, and its connection to guacd once bridge
 // opens one.
 type tunnel struct {
-	ws   *websocket.Conn
-	wmu  sync.Mutex
-	done chan struct{} // closed when the tunnel closes
-	once sync.Once
-	said atomic.Bool // the page was sent an error or disconnect
+	ws        *websocket.Conn
+	wmu       sync.Mutex
+	writeWait time.Duration // pageWriteWait as the tunnel opened
+	done      chan struct{} // closed when the tunnel closes
+	once      sync.Once
+	said      atomic.Bool // the page was sent an error or disconnect
 
 	gmu   sync.Mutex
 	guacd net.Conn
 }
 
 func newTunnel(ws *websocket.Conn) *tunnel {
-	return &tunnel{ws: ws, done: make(chan struct{})}
+	return &tunnel{ws: ws, writeWait: pageWriteWait, done: make(chan struct{})}
 }
 
 // toBrowser sends one frame of instructions to the page.
 func (t *tunnel) toBrowser(b []byte) error {
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
+	t.ws.SetWriteDeadline(time.Now().Add(t.writeWait))
 	return t.ws.WriteMessage(websocket.TextMessage, b)
 }
 
@@ -626,6 +634,15 @@ func (t *tunnel) bridge(guacdAddr string, p *TokenPayload, ci clientInfo, opt tu
 		// exactly as sent, so recording re-encodes nothing.
 		var recInsts [][]string
 		var recEncs [][]byte
+		// ended: guacd sent this user its error or disconnect, its last
+		// words. guacd keeps its end of the socket open until the user next
+		// writes, so the tunnel ends here, once they are passed on, rather
+		// than when the socket closes. Otherwise a page that writes nothing
+		// more, a frozen tab say, would keep its tunnel, and an owner's
+		// session in the admin's list, open after guacd let it go, while an
+		// admin watching kept guacd's connection up for nobody: taking
+		// control, which leaves and joins again, would find it gone.
+		ended := false
 		record := func(inst []string, enc []byte) {
 			if rec != nil {
 				recInsts = append(recInsts, inst)
@@ -650,6 +667,7 @@ func (t *tunnel) bridge(guacdAddr string, p *TokenPayload, ci clientInfo, opt tu
 				return
 			case "error", "disconnect":
 				t.said.Store(true)
+				ended = true
 			case "mouse":
 				if len(inst) >= 3 && opt.echo.matches(inst[1], inst[2]) {
 					record(inst, encodeInstruction(inst...))
@@ -700,7 +718,7 @@ func (t *tunnel) bridge(guacdAddr string, p *TokenPayload, ci clientInfo, opt tu
 				}
 				add(inst)
 			}
-			if err := send(); err != nil {
+			if err := send(); err != nil || ended {
 				return
 			}
 		}
